@@ -30,14 +30,16 @@ npx expo-updates codesigning:generate \
   --certificate-validity-duration-years 3 \
   --certificate-common-name "AmpCoreX Omar Studio OTA"
 cp "$HOME/omar-ota-signing/certificate/certificate.pem" ota/certificate.pem
-git add ota/certificate.pem
+node ota/check-certificate.mjs
+git add -- ota/certificate.pem
+git diff --cached --name-only
 ```
 
-Commit the public certificate on the release branch. Keep a secure backup of the private key. A Release build produced with `OMAR_REQUIRE_OTA=1` fails if the certificate is absent. Development builds can run without OTA. The certificate digest is part of Expo's native configuration and used as the signature key ID. Treat certificate rotation as a native reinstallation milestone and plan it before expiration. If the key is compromised, remove publisher access, stop serving the affected runtime, and ship a native build with a new trust anchor.
+Commit only the public certificate on `feat/signed-ota` and push that branch. The private PEM is at `$HOME/omar-ota-signing/keys/private-key.pem`. Keep it readable only by your account, on an encrypted volume, and keep an encrypted backup in a trusted vault. Avoid placing it in a synced checkout, terminal output, chat, or an Actions artifact. The certificate fingerprint printed by the check is public. A Release build produced with `OMAR_REQUIRE_OTA=1` fails if the certificate is absent. Development builds can run without OTA. The certificate digest is part of Expo's native configuration and used as the signature key ID. Treat certificate rotation as a native reinstallation milestone and plan it before expiration. If the key is compromised, remove publisher access, stop serving the affected runtime, and ship a native build with a new trust anchor.
 
 ## 3. Configure GitHub release approval
 
-Create the GitHub environment `ota-production`. Require a trusted reviewer, enable prevention of self-review, and restrict deployment to the two release tag patterns. Restrict creation, movement, and deletion of those tags to maintainers with repository rulesets. Confirm your GitHub plan supports required reviewers for this repository before enabling releases. GitHub release secrets must be scoped to this environment so unreviewed jobs cannot use them.
+In GitHub **Settings → Environments**, create `ota-production`. Add the release owner as a required reviewer, enable **Prevent self-review**, and disable administrator bypass. Under **Deployment branches and tags**, choose **Selected branches and tags**, then add tag rules `ota-ios-release-*` and `ota-ios-rollback-*`. Protect both tag patterns against unauthorized creation, movement, and deletion in repository rulesets. Leave the publish job disabled if required reviewers are unavailable. With self-review prevented, another trusted maintainer must initiate the tag so the release owner can review it.
 
 | Where | Name | Value |
 | --- | --- | --- |
@@ -46,7 +48,9 @@ Create the GitHub environment `ota-production`. Require a trusted reviewer, enab
 | Environment secret | `R2_SECRET_ACCESS_KEY` | Secret access key for that same bucket-scoped token |
 | Repository secret | `CLOUDFLARE_ACCOUNT_ID` | Existing account ID for the OTA bucket |
 
-A tagged commit carries the workflow, so the workflow can run without merging into `main`. Review the exact commit and workflow before approving an environment deployment. From a clean checkout of a reviewed commit containing the public certificate and workflow:
+Store the secrets directly in GitHub environment settings or pipe the private PEM into GitHub CLI from your trusted computer with `gh secret set OTA_SIGNING_PRIVATE_KEY --env ota-production --repo omarshagouri/Omar_Studio < "$HOME/omar-ota-signing/keys/private-key.pem"`. The existing `CLOUDFLARE_API_TOKEN` remains for deploying Pages. Create the separate R2 key pair through Cloudflare R2 **Manage API Tokens** with **Object Read & Write** scoped to `ampcorex-omar-ota-production`.
+
+The publication workflow skips its job unless the repository Actions variable `OMAR_OTA_PUBLISH_ENABLED` is set to `true`. Leave it unset until the owner approves enabling production publishing and the protected environment is verified. A tagged commit carries the workflow and can run without a merge. When an approved release is ready, review the exact commit, runtime and workflow before approving its environment deployment. From the reviewed commit containing the public certificate and workflow:
 
 ```sh
 git tag -a ota-ios-release-20261212-1 -m "Omar Studio iOS OTA"
@@ -59,26 +63,16 @@ If the installed runtime and release runtime differ, ship a new IPA. In particul
 
 ## 4. Build and sideload the initial native release
 
-Use macOS with supported Xcode, CocoaPods and Node 24. Start with a clean checkout of the same release-branch commit, including `ota/certificate.pem`.
+Push the public certificate to `feat/signed-ota` to trigger **Build OTA-enabled iPhone IPA**. Download the artifact from the run’s summary. It contains `Omar-Studio-OTA.ipa`, a SHA-256 checksum, and a link to the workflow summary with the runtime. A build without the public production certificate produces `Omar-Studio-OTA-validation.ipa` with a disposable trust anchor for install and offline smoke tests. The runner removes its temporary key. This validation build requires replacement with the production IPA before it can receive production updates.
 
-```sh
-npm ci
-export OMAR_REQUIRE_OTA=1 EXPO_UPDATES_WORKFLOW_OVERRIDE=managed
-npx expo prebuild --platform ios
-xcodebuild -workspace ios/OmarStudio.xcworkspace -scheme OmarStudio \
-  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-  -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO build
-mkdir -p ios/build/ipa/Payload
-cp -R ios/build/Build/Products/Release-iphoneos/OmarStudio.app ios/build/ipa/Payload/
-(cd ios/build/ipa && zip -qry OmarStudio.ipa Payload)
-```
+Unzip the GitHub artifact. Verify the checksum with `shasum -a 256 -c Omar-Studio-OTA.ipa.sha256` on macOS, or `Get-FileHash .\Omar-Studio-OTA.ipa -Algorithm SHA256` on Windows and compare with the checksum file. Use the validation filename for the validation build.
 
-Use `xcodebuild -list -workspace ios/OmarStudio.xcworkspace` to confirm the generated scheme. Import `ios/build/ipa/OmarStudio.ipa` into Sideloadly on macOS or Windows and sign it for your iPhone. Keep Sideloadly's bundle ID and signing team consistent between installs and install over the existing app to retain its sandbox. Removing the app or changing its identity can discard data. Follow Sideloadly's prompts for Developer Mode and provisioning. Apple provisioning and expiration still apply. OTA signing verifies JavaScript updates independently of Apple signing.
+In Sideloadly on macOS or Windows, connect and trust your iPhone, select it, then open the IPA and sign it with your Apple account. Follow the prompts for Developer Mode and provisioning. Keep the resolved bundle ID and signing team consistent between installs, and install over the existing app to retain its sandbox. Removing the app or changing its identity can discard data. Apple provisioning and expiration apply independently of the OTA certificate. The GitHub build has no Apple signing credentials because Sideloadly handles device signing.
 
 ## 5. Verify launch, rollback, and recovery
 
 1. Launch the IPA offline. Confirm Settings shows the built-in version and a runtime. Record a demo meeting and check that history survives a cold launch.
-2. Publish a visible JS-only change for the same runtime. Check from Settings and from a fresh app launch. While an update downloads, keep a demo meeting running and confirm its timer continues. Stop the meeting and confirm the new update ID and retained history after a cold launch.
+2. After explicit release approval, publish a visible JS-only change for the same production runtime. Check from Settings and from a fresh app launch. While an update downloads, keep a demo meeting running and confirm its timer continues. Stop the meeting and confirm the new update ID and retained history after a cold launch.
 3. Probe an unused 40-character runtime and expect HTTP 204. For the installed runtime after publication, expect HTTP 200 with an `expo-signature` header.
 
    ```sh

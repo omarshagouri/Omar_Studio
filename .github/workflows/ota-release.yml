@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   publish:
+    if: vars.OMAR_OTA_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: ota-production
     timeout-minutes: 25
@@ -30,6 +31,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Require a tracked public production certificate
+        run: |
+          git ls-files --error-unmatch ota/certificate.pem
+          node ota/check-certificate.mjs
       - run: npm ci
       - run: npm run typecheck && npm run lint && npm test && npx --no-install expo install --check
       - name: Prepare iOS update

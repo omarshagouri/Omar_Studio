@@ -1,0 +1,191 @@
+name: Build OTA-enabled iPhone IPA
+
+on:
+  push:
+    branches: [feat/signed-ota]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/feat/signed-ota'
+    name: Archive and package unsigned OTA IPA
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      BUNDLE_ID: com.omarshagouri.omarstudio
+      OMAR_REQUIRE_OTA: '1'
+      EXPO_UPDATES_WORKFLOW_OVERRIDE: managed
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Verify build tools
+        run: |
+          node --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          pod --version
+
+      - name: Install locked dependencies and run checks
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm test
+
+      - name: Select and verify the public trust anchor
+        id: trust
+        run: |
+          set -euo pipefail
+          if git ls-files --error-unmatch ota/certificate.pem > /dev/null 2>&1; then
+            channel=production
+            filename=Omar-Studio-OTA.ipa
+          else
+            channel=validation
+            filename=Omar-Studio-OTA-validation.ipa
+            temp_cert="$(mktemp -d "$RUNNER_TEMP/omar-trust.XXXXXX")"
+            trap 'rm -rf "$temp_cert"' EXIT
+            umask 077
+            npx --no-install expo-updates codesigning:generate \
+              --key-output-directory "$temp_cert/keys" \
+              --certificate-output-directory "$temp_cert/certificate" \
+              --certificate-validity-duration-years 1 \
+              --certificate-common-name 'Omar Studio validation only'
+            cp "$temp_cert/certificate/certificate.pem" ota/certificate.pem
+          fi
+          key_id="$(node ota/check-certificate.mjs)"
+          runtime="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"
+          [[ "$runtime" =~ ^[a-f0-9]{40}$ ]]
+          {
+            echo "channel=$channel"
+            echo "filename=$filename"
+            echo "key_id=$key_id"
+            echo "runtime=$runtime"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check Expo native dependency alignment
+        run: npx --no-install expo install --check
+
+      - name: Probe OTA custom-domain HTTPS
+        run: |
+          runtime=$(node -e 'console.log(require("node:crypto").randomBytes(20).toString("hex"))')
+          if status=$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
+            -H 'expo-platform: ios' -H 'expo-protocol-version: 1' -H "expo-runtime-version: $runtime" \
+            'https://omar-updates.ampcorex.com/manifest') && [ "$status" = 204 ]; then
+            echo '::notice title=OTA HTTPS verified::The custom domain returned HTTP 204 for an unpublished runtime.'
+          else
+            echo '::warning title=OTA HTTPS pending::The custom domain did not return HTTP 204. Check Cloudflare before testing online updates.'
+          fi
+
+      - name: Generate native project and install pods
+        run: |
+          npx expo prebuild --platform ios --no-install
+          printf 'export NODE_BINARY=%q\n' "$(command -v node)" > ios/.xcode.env.local
+          pod install --project-directory=ios
+
+      - name: Archive Release for iPhone
+        run: |
+          set -o pipefail
+          if ! xcodebuild archive \
+            -workspace ios/OmarStudio.xcworkspace \
+            -scheme OmarStudio \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/OmarStudio.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 2>&1 | tee "$RUNNER_TEMP/omar-archive.log"; then
+            grep -E '(^|[[:space:]])(fatal )?error:' "$RUNNER_TEMP/omar-archive.log" | tail -20 | while IFS= read -r line; do
+              printf '::error::%s\n' "$line"
+            done || true
+            exit 1
+          fi
+
+      - name: Validate and package iPhone application
+        env:
+          IPA_FILENAME: ${{ steps.trust.outputs.filename }}
+          OTA_KEY_ID: ${{ steps.trust.outputs.key_id }}
+          OTA_RUNTIME: ${{ steps.trust.outputs.runtime }}
+        run: |
+          set -euo pipefail
+          applications="$RUNNER_TEMP/OmarStudio.xcarchive/Products/Applications"
+          apps=("$applications"/*.app)
+          app="${apps[0]}"
+          test "${#apps[@]}" -eq 1
+          test -d "$app"
+
+          plist="$app/Info.plist"
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")
+          platform=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$plist")
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          test "$bundle_id" = "$BUNDLE_ID"
+          test "$platform" = 'iPhoneOS'
+          /usr/bin/lipo "$app/$executable" -verify_arch arm64
+          test -s "$app/main.jsbundle"
+          test -n "$(find "$app" -name Ionicons.ttf -size +0c -print -quit)"
+          test ! -e "$app/embedded.mobileprovision"
+          updates_plist="$app/Expo.plist"
+          plist_value() { /usr/libexec/PlistBuddy -c "Print $1" "$updates_plist"; }
+          test "$(plist_value :EXUpdatesEnabled)" = true
+          test "$(plist_value :EXUpdatesURL)" = 'https://omar-updates.ampcorex.com/manifest'
+          test "$(plist_value :EXUpdatesCheckOnLaunch)" = ERROR_RECOVERY_ONLY
+          test "$(plist_value :EXUpdatesLaunchWaitMs)" = 0
+          test "$(plist_value :EXUpdatesCodeSigningMetadata:alg)" = rsa-v1_5-sha256
+          test "$(plist_value :EXUpdatesCodeSigningMetadata:keyid)" = "$OTA_KEY_ID"
+          test "$(plist_value :EXUpdatesRuntimeVersion)" = file:fingerprint
+
+          embedded_cert="$RUNNER_TEMP/embedded-certificate.pem"
+          plutil -extract EXUpdatesCodeSigningCertificate raw -o "$embedded_cert" "$updates_plist"
+          openssl x509 -in "$embedded_cert" -outform DER -out "$RUNNER_TEMP/embedded-certificate.der"
+          openssl x509 -in ota/certificate.pem -outform DER -out "$RUNNER_TEMP/expected-certificate.der"
+          cmp "$RUNNER_TEMP/expected-certificate.der" "$RUNNER_TEMP/embedded-certificate.der"
+          test "$(cat "$app/EXUpdates.bundle/fingerprint")" = "$OTA_RUNTIME"
+          test -s "$app/EXUpdates.bundle/app.manifest" || test -s "$app/app.manifest"
+          echo "Minimum iOS: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$plist")"
+
+          staging="$RUNNER_TEMP/ipa-staging"
+          mkdir -p "$staging/Payload"
+          ditto "$app" "$staging/Payload/$(basename "$app")"
+          ditto -c -k --keepParent "$staging/Payload" "$GITHUB_WORKSPACE/$IPA_FILENAME"
+          unzip -tq "$GITHUB_WORKSPACE/$IPA_FILENAME"
+          shasum -a 256 "$IPA_FILENAME" > "$IPA_FILENAME.sha256"
+
+      - name: Upload the IPA and SHA-256 checksum
+        id: ipa
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.trust.outputs.filename }}
+          path: |
+            ${{ steps.trust.outputs.filename }}
+            ${{ steps.trust.outputs.filename }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Link the artifact
+        env:
+          ARTIFACT_URL: ${{ steps.ipa.outputs.artifact-url }}
+          IPA_CHANNEL: ${{ steps.trust.outputs.channel }}
+          IPA_FILENAME: ${{ steps.trust.outputs.filename }}
+          OTA_RUNTIME: ${{ steps.trust.outputs.runtime }}
+          OTA_KEY_ID: ${{ steps.trust.outputs.key_id }}
+        run: |
+          {
+            printf '[Download %s and checksum](%s)\n\n' "$IPA_FILENAME" "$ARTIFACT_URL"
+            printf 'Trust anchor: %s\n\nRuntime: `%s`\n\nSigning key ID: `%s`\n' "$IPA_CHANNEL" "$OTA_RUNTIME" "$OTA_KEY_ID"
+            if [ "$IPA_CHANNEL" = validation ]; then
+              echo 'Validation IPA uses a disposable certificate. It cannot receive production updates.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
