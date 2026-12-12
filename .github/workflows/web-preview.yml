@@ -77,6 +77,7 @@ jobs:
       - name: Publish both exports in one artifact
         run: |
           test ! -e foundation/dist/web/preview
+          cp candidate/dist/web/favicon.ico foundation/dist/web/favicon.ico
           mv candidate/dist/web foundation/dist/web/preview
       - name: Test both paths in the assembled Pages artifact
         working-directory: candidate
