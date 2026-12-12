@@ -1,0 +1,60 @@
+name: Publish signed Omar Studio OTA
+
+on:
+  push:
+    tags:
+      - 'ota-ios-release-*'
+      - 'ota-ios-rollback-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: omar-ota-production
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: ota-production
+    timeout-minutes: 25
+    env:
+      CI: '1'
+      OMAR_REQUIRE_OTA: '1'
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm test && npx --no-install expo install --check
+      - name: Prepare iOS update
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"
+          [[ "$runtime" =~ ^[a-f0-9]{40}$ ]]
+          case "$GITHUB_REF_NAME" in
+            ota-ios-release-*)
+              kind=update
+              npx --no-install expo export --platform ios --output-dir "${RUNNER_TEMP}/omar-ota"
+              ;;
+            ota-ios-rollback-*) kind=rollback ;;
+            *) exit 1 ;;
+          esac
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+      - name: Sign and publish
+        env:
+          OTA_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OTA_RUNTIME: ${{ steps.prepare.outputs.runtime }}
+          OTA_KIND: ${{ steps.prepare.outputs.kind }}
+        run: node ota/publish.mjs "$OTA_KIND" "$OTA_RUNTIME" "${RUNNER_TEMP}/omar-ota"

@@ -6,6 +6,7 @@ import { DashboardScreen } from '../features/dashboard/DashboardScreen'
 import { MeetingDetailsScreen, MeetingsScreen } from '../features/meetings/MeetingScreens'
 import { MeetingProvider } from '../features/meetings/session'
 import { SettingsScreen } from '../features/settings/SettingsScreen'
+import { UpdateProvider } from '../features/updates/UpdatesCard'
 import { useStudioTheme } from '../ui/theme'
 import type { StudioRoutes } from './routes'
 
@@ -17,27 +18,29 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <MeetingProvider>
-        <StatusBar style={isDark ? 'light' : 'dark'} />
-        <NavigationContainer theme={{
-          ...base,
-          colors: {
-            ...base.colors,
-            primary: colors.accent,
-            background: colors.background,
-            card: colors.background,
-            text: colors.text,
-            border: colors.border,
-          },
-        }}>
-          <Stack.Navigator initialRouteName="Dashboard" screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal' }}>
-            <Stack.Screen name="Dashboard" component={DashboardScreen} options={{ headerShown: false }} />
-            <Stack.Screen name="Meetings" component={MeetingsScreen} options={{ title: 'Meetings' }} />
-            <Stack.Screen name="MeetingDetails" component={MeetingDetailsScreen} options={{ title: 'Meeting details' }} />
-            <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
-          </Stack.Navigator>
-        </NavigationContainer>
-      </MeetingProvider>
+      <UpdateProvider>
+        <MeetingProvider>
+          <StatusBar style={isDark ? 'light' : 'dark'} />
+          <NavigationContainer theme={{
+            ...base,
+            colors: {
+              ...base.colors,
+              primary: colors.accent,
+              background: colors.background,
+              card: colors.background,
+              text: colors.text,
+              border: colors.border,
+            },
+          }}>
+            <Stack.Navigator initialRouteName="Dashboard" screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal' }}>
+              <Stack.Screen name="Dashboard" component={DashboardScreen} options={{ headerShown: false }} />
+              <Stack.Screen name="Meetings" component={MeetingsScreen} options={{ title: 'Meetings' }} />
+              <Stack.Screen name="MeetingDetails" component={MeetingDetailsScreen} options={{ title: 'Meeting details' }} />
+              <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+            </Stack.Navigator>
+          </NavigationContainer>
+        </MeetingProvider>
+      </UpdateProvider>
     </SafeAreaProvider>
   )
 }

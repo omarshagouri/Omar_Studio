@@ -1,6 +1,6 @@
 # Omar Studio
 
-Omar Studio is a personal native iPhone app for AI-powered tools. The first module, AI Meeting Assistant, demonstrates a timed meeting session, history, meeting details and a pending processing status. The demo requests no microphone permission, makes no service calls and keeps history in memory until the app restarts.
+Omar Studio is a personal native iPhone app for AI-powered tools. The first module, AI Meeting Assistant, demonstrates a timed meeting session, history, meeting details and a pending processing status. The demo requests no microphone permission, makes no service calls and saves completed meeting history on the device.
 
 ## Development
 
@@ -49,3 +49,7 @@ Generate the native project from Expo configuration on a macOS GitHub Actions ru
 AltStore Classic installation is a separate compatibility milestone. Verify that a clean-install IPA can be re-signed and installed using a free Apple account, then check launch and refresh on a physical iPhone. Free provisioning limits and entitlement support must be tested before relying on this path. An Expo bundle export produces JavaScript and assets, not an IPA.
 
 For the meeting module, validate recording permissions, interruptions and background behavior on device before adding transcription. Define storage and consent before connecting a backend for transcripts, summaries, decisions, assigned actions and deadlines. Add email delivery after users can review the content and recipients.
+
+## Signed iOS updates
+
+See the [OTA deployment and iPhone release guide](ota/README.md) for signing, GitHub approval, Namecheap DNS, rollback, and Sideloadly packaging.

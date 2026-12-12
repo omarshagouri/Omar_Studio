@@ -1,4 +1,5 @@
 import { Card, Label, Screen } from '../../ui/components'
+import { UpdatesCard } from '../updates/UpdatesCard'
 import { useStudioTheme } from '../../ui/theme'
 
 export function SettingsScreen() {
@@ -12,8 +13,9 @@ export function SettingsScreen() {
       </Card>
       <Card>
         <Label variant="heading">Meeting data</Label>
-        <Label tone="muted">Demo meetings are stored for the current app session and clear when the app restarts.</Label>
+        <Label tone="muted">Completed demo meetings are saved on this iPhone.</Label>
       </Card>
+      <UpdatesCard />
     </Screen>
   )
 }

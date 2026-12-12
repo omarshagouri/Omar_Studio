@@ -8,3 +8,6 @@ android/
 *.p12
 *.mobileprovision
 *.tsbuildinfo
+
+.wrangler/
+private-key.pem
