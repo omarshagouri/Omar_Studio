@@ -64,7 +64,7 @@ jobs:
               --certificate-output-directory "$temp_cert/certificate" \
               --certificate-validity-duration-years 1 \
               --certificate-common-name 'Omar Studio validation only'
-            cp "$temp_cert/certificate/certificate.pem" ota/certificate.pem
+            tr -d '\r' < "$temp_cert/certificate/certificate.pem" > ota/certificate.pem
           fi
           key_id="$(node ota/check-certificate.mjs)"
           runtime="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"

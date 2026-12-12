@@ -29,7 +29,7 @@ npx expo-updates codesigning:generate \
   --certificate-output-directory "$HOME/omar-ota-signing/certificate" \
   --certificate-validity-duration-years 3 \
   --certificate-common-name "AmpCoreX Omar Studio OTA"
-cp "$HOME/omar-ota-signing/certificate/certificate.pem" ota/certificate.pem
+tr -d '\r' < "$HOME/omar-ota-signing/certificate/certificate.pem" > ota/certificate.pem
 node ota/check-certificate.mjs
 git add -- ota/certificate.pem
 git diff --cached --name-only
