@@ -36,7 +36,7 @@ jobs:
           git ls-files --error-unmatch ota/certificate.pem
           node ota/check-certificate.mjs
       - run: npm ci
-      - run: npm run typecheck && npm run lint && npm test && npx --no-install expo install --check
+      - run: npm run typecheck && npm run lint && npm test && EXPO_OFFLINE=1 npx --no-install expo install --check
       - name: Prepare iOS update
         id: prepare
         shell: bash

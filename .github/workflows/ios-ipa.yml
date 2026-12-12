@@ -76,8 +76,10 @@ jobs:
             echo "runtime=$runtime"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Check Expo native dependency alignment
-        run: npx --no-install expo install --check
+      - name: Check against the locked Expo SDK dependency matrix
+        run: |
+          EXPO_OFFLINE=1 npx --no-install expo install --check
+          npm ls --all > /dev/null
 
       - name: Probe OTA custom-domain HTTPS
         run: |
@@ -120,6 +122,7 @@ jobs:
           OTA_RUNTIME: ${{ steps.trust.outputs.runtime }}
         run: |
           set -euo pipefail
+          trap 'printf "::error::IPA validation failed at line %s\n" "$LINENO"' ERR
           applications="$RUNNER_TEMP/OmarStudio.xcarchive/Products/Applications"
           apps=("$applications"/*.app)
           app="${apps[0]}"
