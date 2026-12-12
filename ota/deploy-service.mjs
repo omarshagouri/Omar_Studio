@@ -100,4 +100,8 @@ const summary = [
   `- Namecheap CNAME: omar-updates → ${target}`,
 ].join('\n')
 console.log(summary)
+if (process.env.GITHUB_ACTIONS === 'true') {
+  const status = /^[a-z_]+$/.test(domain.status) ? domain.status : 'unknown'
+  console.log(`::notice title=Verified OTA Pages service::CNAME omar-updates → ${target}; custom domain status: ${status}`)
+}
 if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n')
