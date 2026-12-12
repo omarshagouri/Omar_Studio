@@ -1,18 +1,20 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-test('five modules share local workspace data without remote requests', async ({ page }, testInfo) => {
+test('five modules share local workspace data without remote requests', async ({ page, baseURL }, testInfo) => {
+  const basePath = process.env.OMAR_PAGE_PAIR === '1' ? '/preview/' : '/'
   const errors: string[] = []
   const external: string[] = []
-  page.on('pageerror', error => errors.push(error.message))
+  watchBrowserErrors(page, errors)
   page.on('request', req => {
-    if (!req.url().startsWith('http://127.0.0.1:4173/') && /^https?:/.test(req.url())) external.push(req.url())
+    if (/^https?:/.test(req.url()) && new URL(req.url()).origin !== new URL(baseURL!).origin) external.push(req.url())
   })
   const button = (name: string | RegExp) => page.getByRole('button', { name })
   const choice = (name: string) => page.getByRole('radio', { name, exact: true })
   const field = (label: string) => page.getByRole('textbox', { name: label, exact: true })
   const back = () => page.getByRole('link', { name: /, back$/ }).click()
 
-  await page.goto('/')
+  await page.goto(basePath)
+  await expectBundlePath(page, basePath)
   await expect(page.getByRole('heading', { name: 'Omar Studio' })).toBeVisible()
   const framed = await page.locator('div').evaluateAll(nodes =>
     nodes.some(node => node.getBoundingClientRect().width === 390 && getComputedStyle(node).borderTopWidth === '8px'))
@@ -87,3 +89,49 @@ test('five modules share local workspace data without remote requests', async ({
   expect(external).toEqual([])
   expect(errors).toEqual([])
 })
+
+
+test('the foundation dashboard, meetings, details and settings render', async ({ page }) => {
+  test.skip(process.env.OMAR_PAGE_PAIR !== '1', 'Requires the assembled Pages artifact')
+  const errors: string[] = []
+  watchBrowserErrors(page, errors)
+
+  await page.goto('/')
+  await expectBundlePath(page, '/')
+  await expect(page.getByRole('heading', { name: 'Omar Studio' })).toBeVisible()
+  await page.getByRole('button', { name: /AI Meeting Assistant/ }).click()
+  await expect(page.getByRole('heading', { name: 'Meeting history' })).toBeVisible()
+  await page.getByRole('button', { name: 'Start recording' }).click()
+  await page.getByRole('button', { name: 'Stop recording' }).click()
+  await page.getByRole('button', { name: /Meeting 1/ }).click()
+  await expect(page.getByRole('heading', { name: 'Session details' })).toBeVisible()
+  const back = page.getByRole('link', { name: /, back$/ })
+  await back.click()
+  await back.click()
+  await page.getByRole('button', { name: /Settings/ }).click()
+  await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+function watchBrowserErrors(page: Page, errors: string[]) {
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
+  page.on('requestfailed', request => errors.push(`${request.failure()?.errorText} ${request.url()}`))
+  page.on('response', response => {
+    if (!response.ok() && response.status() >= 400) errors.push(`${response.status()} ${response.url()}`)
+  })
+}
+
+async function expectBundlePath(page: Page, basePath: string) {
+  const bundles = await page.locator('script[src*="/_expo/static/js/web/"]').evaluateAll(
+    scripts => scripts.map(script => (script as HTMLScriptElement).src),
+  )
+  expect(bundles.length).toBeGreaterThan(0)
+  for (const src of bundles) {
+    const bundle = new URL(src)
+    expect(bundle.origin).toBe(new URL(page.url()).origin)
+    expect(bundle.pathname).toMatch(new RegExp(`^${basePath}_expo/static/js/web/.+\\.js$`))
+  }
+}

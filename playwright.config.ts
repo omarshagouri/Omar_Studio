@@ -1,13 +1,18 @@
 import { defineConfig } from '@playwright/test'
 
+const publicOrigin = process.env.OMAR_WEB_TEST_ORIGIN
+const pagesDirectory = process.env.OMAR_PAGES_DIR
+
 export default defineConfig({
   testDir: './tests/browser',
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL: publicOrigin ?? 'http://127.0.0.1:4173',
     launchOptions: { executablePath: process.env.OMAR_CHROMIUM },
   },
-  webServer: {
-    command: 'npx expo serve dist/web --port 4173',
+  webServer: publicOrigin ? undefined : {
+    command: pagesDirectory
+      ? 'python3 -m http.server 4173 --bind 127.0.0.1 --directory "$OMAR_PAGES_DIR"'
+      : 'npx expo serve dist/web --port 4173',
     url: 'http://127.0.0.1:4173',
   },
   projects: [

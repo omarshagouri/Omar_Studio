@@ -35,7 +35,7 @@ jobs:
       - name: Check out the five-module candidate
         uses: actions/checkout@v6
         with:
-          ref: refs/heads/feat/studio-five-modules
+          ref: ${{ github.ref_name == 'feat/studio-five-modules' && github.sha || 'refs/heads/feat/studio-five-modules' }}
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -45,17 +45,12 @@ jobs:
           cache-dependency-path: |
             foundation/package-lock.json
             candidate/package-lock.json
-      - name: Resolve Pages path
-        id: pages
-        uses: actions/configure-pages@v5
-      - name: Explain how to enable Pages
-        if: failure() && steps.pages.outcome == 'failure'
-        run: echo "::error::Select GitHub Actions under Settings → Pages, and permit both development branches in the github-pages environment."
+      - uses: actions/configure-pages@v5
       - name: Export the foundation
         id: foundation
         working-directory: foundation
         env:
-          OMAR_WEB_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          OMAR_WEB_BASE_PATH: ''
         run: |
           npm ci
           npm run build:web
@@ -67,17 +62,14 @@ jobs:
         id: candidate
         working-directory: candidate
         env:
-          PAGES_PATH: ${{ steps.pages.outputs.base_path }}
+          OMAR_WEB_BASE_PATH: /preview
         run: |
           npm ci
           npm run typecheck
           npm run lint
           npm test
           node --test backend/*.test.mjs
-          OMAR_WEB_BASE_PATH='' npm run build:web
-          npx playwright install --with-deps chromium
-          npm run test:browser
-          OMAR_WEB_BASE_PATH="${PAGES_PATH%/}/preview" npm run build:web
+          npm run build:web
           test -s dist/web/index.html
           revision=$(git rev-parse HEAD)
           printf '%s\n' "$revision" > dist/web/revision.txt
@@ -86,6 +78,14 @@ jobs:
         run: |
           test ! -e foundation/dist/web/preview
           mv candidate/dist/web foundation/dist/web/preview
+      - name: Test both paths in the assembled Pages artifact
+        working-directory: candidate
+        env:
+          OMAR_PAGE_PAIR: '1'
+          OMAR_PAGES_DIR: ../foundation/dist/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
       - uses: actions/upload-pages-artifact@v4
         with:
           path: foundation/dist/web
@@ -95,6 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -105,7 +106,7 @@ jobs:
         uses: actions/deploy-pages@v4
       - name: Verify both public URLs and revisions
         env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          PAGE_URL: https://omar.ampcorex.com/
           FOUNDATION_REVISION: ${{ needs.build.outputs.foundation_revision }}
           CANDIDATE_REVISION: ${{ needs.build.outputs.candidate_revision }}
         run: |
@@ -132,3 +133,18 @@ jobs:
           verify "$root" "$FOUNDATION_REVISION"
           verify "${root}preview/" "$CANDIDATE_REVISION"
           printf '[Foundation release](%s)\n[Five-module preview](%spreview/)\n' "$root" "$root" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Verify both deployed applications in Chromium
+        env:
+          OMAR_PAGE_PAIR: '1'
+          OMAR_WEB_TEST_ORIGIN: https://omar.ampcorex.com
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:browser
