@@ -8,11 +8,14 @@ import { mergeRecordings, type Meeting } from './model'
 
 const historyKey = 'omar-studio.meeting-history.v1'
 const emptyConnection = { url: defaultBackend, token: '' }
+type ConnectionStatus = 'loading' | 'saved' | 'missing' | 'unavailable'
 type Recording = AudioStatus | { state: 'idle'; elapsedMs: 0 }
 const idle = { state: 'idle', elapsedMs: 0 } as const
 type Session = {
   history: Meeting[]; recording: Recording; busy: boolean; ready: boolean; error: string
-  connection: Connection; connect: (connection: Connection | null) => Promise<void>
+  connection: Connection; connectionStatus: ConnectionStatus
+  connect: (connection: Connection | null) => Promise<void>
+  retryConnection: () => void
   createNotes: (title: string) => Promise<string>
   start: (title: string) => Promise<void>; pause: () => Promise<void>
   resume: () => Promise<void>; stop: () => Promise<void>
@@ -31,6 +34,10 @@ export function MeetingProvider({ children }: PropsWithChildren) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [connection, setConnection] = useState<Connection>(emptyConnection)
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('loading')
+  const [connectionRetry, setConnectionRetry] = useState(0)
+  const connectionRevision = useRef(0)
+  const connectionSaved = connectionStatus === 'saved'
 
   async function persist(next: Meeting[]) {
     historyRef.current = next
@@ -60,22 +67,49 @@ export function MeetingProvider({ children }: PropsWithChildren) {
       } catch {
         if (mounted) setError('Could not load or save local history. Existing recordings are still on this device.')
       }
-      try {
-        const stored = await device?.readConnection()
-        if (stored && mounted) {
-          const value = JSON.parse(stored) as Partial<Connection>
-          const url = typeof value.url === 'string' && normalizeBackendUrl(value.url)
-          if (url && typeof value.token === 'string' && /^[!-~]{32,256}$/.test(value.token)) {
-            setConnection({ url, token: value.token })
-          }
-        }
-      } catch {
-        if (mounted) setError('The backend connection could not be restored from Keychain.')
-      }
     }
     void restore()
     return () => { mounted = false }
   }, [])
+
+  useEffect(() => {
+    if (connectionSaved) return
+    let mounted = true
+    let reading = false
+
+    async function restoreConnection() {
+      if (reading) return
+      reading = true
+      const revision = connectionRevision.current
+      const isCurrent = () => mounted && revision === connectionRevision.current
+      try {
+        if (!device) throw new Error('Keychain is unavailable.')
+        const stored = await device.readConnection()
+        if (!isCurrent()) return
+        if (stored == null) {
+          setConnectionStatus('missing')
+          return
+        }
+        const value = JSON.parse(stored) as Partial<Connection> | null
+        const url = typeof value?.url === 'string' && normalizeBackendUrl(value.url)
+        if (!url || typeof value?.token !== 'string' || !/^[!-~]{32,256}$/.test(value.token)) {
+          throw new Error('Invalid saved backend connection.')
+        }
+        setConnection({ url, token: value.token })
+        setConnectionStatus('saved')
+      } catch {
+        if (isCurrent()) setConnectionStatus('unavailable')
+      } finally {
+        reading = false
+      }
+    }
+
+    void restoreConnection()
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') void restoreConnection()
+    })
+    return () => { mounted = false; listener.remove() }
+  }, [connectionRetry, connectionSaved])
 
   const sessionOpen = recording.state !== 'idle'
   useEffect(() => {
@@ -111,11 +145,17 @@ export function MeetingProvider({ children }: PropsWithChildren) {
   }
 
   return <Context.Provider value={{
-    history, recording, busy, ready, error, connection,
+    history, recording, busy, ready, error, connection, connectionStatus,
+    retryConnection: () => {
+      setConnectionStatus('loading')
+      setConnectionRetry(value => value + 1)
+    },
     connect: async value => {
       if (!device) throw new Error('Keychain is unavailable in this build.')
       await device.writeConnection(value ? JSON.stringify(value) : null)
+      connectionRevision.current++
       setConnection(value ?? emptyConnection)
+      setConnectionStatus(value ? 'saved' : 'missing')
     },
     createNotes: async title => {
       if (!ready) throw new Error('Wait for meeting history to load.')
