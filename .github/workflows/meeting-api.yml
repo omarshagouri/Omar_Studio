@@ -26,13 +26,17 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node --test backend/*.test.mjs
-      - name: Install the speech generator for live tests
+      - name: Install audio tools for live tests
         env:
           HAS_AI_KEY: ${{ secrets.OMAR_API_OPENAI_API_KEY != '' }}
         run: |
-          if [ "$HAS_AI_KEY" = true ] && ! command -v espeak-ng >/dev/null; then
+          if [ "$HAS_AI_KEY" != true ]; then exit 0; fi
+          packages=()
+          command -v espeak-ng >/dev/null || packages+=(espeak-ng)
+          command -v ffmpeg >/dev/null || packages+=(ffmpeg)
+          if ((${#packages[@]})); then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends espeak-ng
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
           fi
       - name: Deploy and verify the isolated API
         working-directory: backend
