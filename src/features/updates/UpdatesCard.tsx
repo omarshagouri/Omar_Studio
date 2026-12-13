@@ -17,6 +17,11 @@ const statuses: Record<CheckStatus, string> = {
 
 const UpdateContext = createContext({ status: 'idle' as CheckStatus, check: () => {} })
 
+function manifestAppVersion(manifest: typeof Updates.manifest | undefined) {
+  const metadata = manifest && 'metadata' in manifest ? manifest.metadata : undefined
+  if (metadata && 'appVersion' in metadata && typeof metadata.appVersion === 'string') return metadata.appVersion
+}
+
 export function UpdateProvider({ children }: PropsWithChildren) {
   const [status, setStatus] = useState<CheckStatus>('idle')
   const inProgress = useRef(false)
@@ -55,20 +60,25 @@ export function UpdateProvider({ children }: PropsWithChildren) {
 export function UpdatesCard() {
   const { status, check } = useContext(UpdateContext)
   const { isUpdatePending, downloadedUpdate } = Updates.useUpdates()
-  const version = Updates.isEmbeddedLaunch ? 'Built-in version' :
+  const appVersion = manifestAppVersion(Updates.manifest) ?? appConfig.expo.version
+  const versionDetail = Updates.isEmbeddedLaunch ? 'Built-in version' :
     Updates.createdAt && Updates.updateId
       ? `Installed update · ${Updates.createdAt.toLocaleDateString()} · ${Updates.updateId.slice(0, 8)}`
       : 'Development version'
   const message = isUpdatePending
     ? statuses[downloadedUpdate?.type === 'rollback' ? 'rollback' : 'ready']
     : statuses[status]
+  const downloadedVersion = downloadedUpdate?.type === 'new' ? manifestAppVersion(downloadedUpdate.manifest) : undefined
 
   return (
     <Card>
       <Label variant="heading">App updates</Label>
-      <Label>App version {appConfig.expo.version} · {version}</Label>
+      <Label>{`App version v${appVersion}`}</Label>
+      <Label variant="caption" tone="muted">{versionDetail}</Label>
       {isUpdatePending && downloadedUpdate?.updateId &&
-        <Label variant="caption" tone="muted">Downloaded update {downloadedUpdate.updateId.slice(0, 8)}</Label>}
+        <Label variant="caption" tone="muted">
+          Downloaded update {downloadedVersion ? `v${downloadedVersion}` : downloadedUpdate.updateId.slice(0, 8)}
+        </Label>}
       {Updates.runtimeVersion && <Label variant="caption" tone="muted">Runtime {Updates.runtimeVersion}</Label>}
       <Label tone="muted">{Updates.isEnabled ? message : 'Updates require a signed release build.'}</Label>
       {Updates.isEnabled && status !== 'checking' && status !== 'downloading' &&

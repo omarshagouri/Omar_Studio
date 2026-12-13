@@ -18,14 +18,25 @@ jobs:
     if: ${{ !startsWith(github.ref_name, 'ota-ios-release-audit-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    outputs:
+      version: ${{ steps.release.outputs.version }}
     env:
       PUBLISH_ENABLED: ${{ vars.OMAR_OTA_PUBLISH_ENABLED }}
     steps:
-      - name: Confirm production publishing is enabled
+      - name: Validate the production release
+        id: release
+        shell: bash
         run: |
           if [ "$PUBLISH_ENABLED" != true ]; then
             echo '::error title=Production publishing disabled::Set the OMAR_OTA_PUBLISH_ENABLED repository Actions variable to true, then rerun all jobs.'
             exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" == ota-ios-release-* ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^ota-ios-release-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+              echo '::error title=Missing app version::Use a new release tag in the form ota-ios-release-vMAJOR.MINOR.PATCH.'
+              exit 1
+            fi
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           fi
 
   publish:
@@ -83,17 +94,15 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           OTA_RUNTIME: ${{ steps.prepare.outputs.runtime }}
           OTA_KIND: ${{ steps.prepare.outputs.kind }}
-        run: |
-          if [ "$GITHUB_REF_NAME" = ota-ios-release-test-001-r2-retry ]; then
-            export R2_DIAGNOSE_PREVIOUS_SIGNING=1
-          fi
-          node ota/publish.mjs "$OTA_KIND" "$OTA_RUNTIME" "${RUNNER_TEMP}/omar-ota"
+          OTA_APP_VERSION: ${{ needs.release-gate.outputs.version }}
+        run: node ota/publish.mjs "$OTA_KIND" "$OTA_RUNTIME" "${RUNNER_TEMP}/omar-ota" "$OTA_APP_VERSION"
       - name: Verify the production manifest and assets
         if: steps.prepare.outputs.kind == 'update'
         env:
           OTA_RUNTIME: ${{ steps.prepare.outputs.runtime }}
           UPDATE_ID: ${{ steps.publish.outputs.update_id }}
-        run: node ota/verify-release.mjs "$OTA_RUNTIME" "$UPDATE_ID"
+          OTA_APP_VERSION: ${{ needs.release-gate.outputs.version }}
+        run: node ota/verify-release.mjs "$OTA_RUNTIME" "$UPDATE_ID" "$OTA_APP_VERSION"
 
   compatibility:
     if: startsWith(github.ref_name, 'ota-ios-release-audit-')

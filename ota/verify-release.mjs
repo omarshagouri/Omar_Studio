@@ -4,7 +4,7 @@ import { createHash, randomBytes, verify, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
 const origin = 'https://omar-updates.ampcorex.com'
-const [runtime, updateId] = process.argv.slice(2)
+const [runtime, updateId, appVersion] = process.argv.slice(2)
 assert.match(runtime, /^[a-f0-9]{40}$/)
 assert.match(updateId, /^[a-f0-9-]{36}$/)
 const certificate = await readFile(new URL('./certificate.pem', import.meta.url))
@@ -25,6 +25,7 @@ assert(verify('RSA-SHA256', body, publicKey, Buffer.from(signature[1], 'base64')
 const update = JSON.parse(body)
 assert.equal(update.id, updateId)
 assert.equal(update.runtimeVersion, runtime)
+if (appVersion) assert.equal(update.metadata?.appVersion, appVersion, 'The signed manifest must contain the app version')
 
 const assets = [update.launchAsset, ...update.assets]
 for (const asset of assets) {
@@ -49,6 +50,9 @@ for (const asset of assets) {
   if (asset === update.launchAsset && process.env.GITHUB_REF_NAME === 'ota-ios-release-studio-v030-002-connection') {
     assert(bytes.includes('Omar Studio reuses it automatically.'), 'The served bundle must include the saved-connection settings')
   }
+  if (asset === update.launchAsset && appVersion) {
+    assert(bytes.includes('App version v') && bytes.includes('appVersion'), 'The served bundle must display the app version')
+  }
 }
 
 const unrelatedRuntime = randomBytes(20).toString('hex')
@@ -56,7 +60,8 @@ const incompatible = await fetch(origin + '/manifest', {
   ...options(), headers: { ...headers, 'expo-runtime-version': unrelatedRuntime },
 })
 assert.equal(incompatible.status, 204)
-console.log(`Verified signed update ${updateId}, runtime ${runtime}, and ${assets.length} assets via production HTTPS.`)
+const versionLabel = appVersion ? `v${appVersion} ` : ''
+console.log(`Verified signed ${versionLabel}update ${updateId}, runtime ${runtime}, and ${assets.length} assets via production HTTPS.`)
 if (process.env.GITHUB_ACTIONS === 'true') {
-  console.log(`::notice title=Production OTA verified::Update ${updateId}; runtime ${runtime}; ${assets.length} assets verified.`)
+  console.log(`::notice title=Production OTA verified::${versionLabel}Update ${updateId}; runtime ${runtime}; ${assets.length} assets verified.`)
 }
