@@ -25,10 +25,17 @@ test('validates audio and sends it to the transcription endpoint without redirec
     assert.equal(url, 'https://api.openai.com/v1/audio/transcriptions')
     assert.equal(options.redirect, 'error')
     assert.equal(options.headers.Authorization, 'Bearer fake-provider-key')
+    assert.equal(options.body.has('language'), false)
     assert.deepEqual(new Uint8Array(await options.body.get('file').arrayBuffer()), recorderFile)
     return Response.json({ text: 'Ada will send the plan Friday.' })
   })
   assert.deepEqual(await response.json(), { text: 'Ada will send the plan Friday.' })
+})
+
+test('distinguishes a silent part from a failed transcription so the app can advance to the next recording', async () => {
+  const silent = await handleRequest(endpoint('/v1/transcribe', recorderFile, 'audio/mp4'), env, async () => Response.json({ text: ' ' }))
+  assert.equal(silent.status, 422)
+  assert.deepEqual(await silent.json(), { error: 'No speech was transcribed.', code: 'no_speech' })
 })
 
 test('uses a common analysis contract and filters provider metadata', async () => {

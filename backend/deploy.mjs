@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 
 const project = 'ampcorex-omar-api'
@@ -8,6 +11,7 @@ const account = process.env.CLOUDFLARE_ACCOUNT_ID
 const apiToken = process.env.CLOUDFLARE_API_TOKEN
 const accessToken = process.env.OMAR_API_ACCESS_TOKEN
 const openAIKey = process.env.OMAR_API_OPENAI_API_KEY
+const preserveSettings = process.env.OMAR_API_PRESERVE_SETTINGS === 'true'
 if (!account || !/^[a-f0-9]{32}$/.test(account) || !apiToken) throw new Error('Existing Cloudflare deployment secrets are required.')
 if (accessToken && !/^[!-~]{32,256}$/.test(accessToken)) throw new Error('OMAR_API_ACCESS_TOKEN must have 32 to 256 printable characters.')
 
@@ -35,21 +39,19 @@ function wrangler(args, input) {
 
 let settings = await pages('')
 if (!settings) {
+  assert(!preserveSettings, 'The existing production Meeting API project was not found.')
   wrangler(['project', 'create', project, '--production-branch', 'production'])
   settings = await pages('')
 }
 assert.equal(settings.production_branch, 'production')
 let domains = await pages('/domains')
-if (!domains.some(item => item.name === domain)) {
+if (!preserveSettings && !domains.some(item => item.name === domain)) {
   const registered = await pages('/domains', { name: domain })
   domains = [...domains, registered]
 }
 
-const secrets = {
-  ...(accessToken && { STUDIO_ACCESS_TOKEN: accessToken }),
-  ...(openAIKey && { OPENAI_API_KEY: openAIKey }),
-}
-if (Object.keys(secrets).length) wrangler(['secret', 'bulk', '--project-name', project], JSON.stringify(secrets))
+if (!preserveSettings && accessToken) wrangler(['secret', 'put', 'STUDIO_ACCESS_TOKEN', '--project-name', project], accessToken)
+if (openAIKey) wrangler(['secret', 'put', 'OPENAI_API_KEY', '--project-name', project], openAIKey)
 wrangler(['deploy', 'public', '--project-name', project, '--branch', 'production'])
 
 const target = settings.subdomain
@@ -68,22 +70,42 @@ const unauthorized = await fetch(origin + '/v1/analyze', { method: 'POST', redir
 assert.equal(unauthorized.status, 401, 'The deployed API must reject unauthenticated analysis.')
 const status = domains.find(item => item.name === domain)?.status
 console.log(`::notice title=Meeting API deployed::${origin}; Namecheap CNAME omar-api → ${target}; custom domain ${status}.`)
-if (accessToken) {
-  const test = await fetch(origin + '/v1/analyze', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(105000),
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + accessToken },
-    body: JSON.stringify({ kind: 'meeting', text: 'Synthetic test meeting. Ada agreed to send the sample agenda Friday.' }),
+async function liveRequest(path, type, body) {
+  const response = await fetch(origin + path, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(178_000),
+    headers: { 'Content-Type': type, Authorization: 'Bearer ' + accessToken }, body,
   })
-  if (test.status === 200) {
-    const value = await test.json()
-    assert(typeof value.summary === 'string' && Array.isArray(value.decisions) && Array.isArray(value.actions))
-    console.log('::notice title=OpenAI verified::Authenticated synthetic analysis returned a valid response.')
-  } else {
-    const value = await test.json().catch(() => null)
-    assert(!openAIKey && test.status === 503 && value?.error === 'OpenAI is not configured on the backend.',
-      'Authenticated OpenAI smoke test failed.')
-    console.log('::warning title=OpenAI key unavailable::App access token verified. The AI provider is still unconfigured.')
+  return { status: response.status, value: await response.json().catch(() => null) }
+}
+
+if (openAIKey && accessToken) {
+  const directory = await mkdtemp(join(tmpdir(), 'omar-meeting-smoke-'))
+  try {
+    for (const fixture of [
+      { name: 'English', voice: 'en-us', text: 'This is a meeting about the budget. Ada will send the budget on Friday.', match: /budget/i },
+      { name: 'Norwegian', voice: 'nb', text: 'Dette er et møte om budsjettet. Ada sender budsjettet på fredag.', match: /budsjett/i },
+    ]) {
+      const wav = join(directory, `${fixture.voice}.wav`)
+      const m4a = join(directory, `${fixture.voice}.m4a`)
+      execFileSync('espeak-ng', ['-v', fixture.voice, '-w', wav, fixture.text], { stdio: 'ignore' })
+      execFileSync('ffmpeg', ['-loglevel', 'error', '-i', wav, '-ar', '24000', '-ac', '1', '-b:a', '48k', m4a])
+      const transcript = await liveRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
+      assert.equal(transcript.status, 200, `${fixture.name} transcription returned HTTP ${transcript.status}`)
+      assert(typeof transcript.value?.text === 'string' && fixture.match.test(transcript.value.text), `${fixture.name} speech was not transcribed as expected`)
+      const summary = await liveRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
+      assert.equal(summary.status, 200, `${fixture.name} summary returned HTTP ${summary.status}`)
+      assert(typeof summary.value?.summary === 'string' && summary.value.summary.trim() &&
+        Array.isArray(summary.value.decisions) && Array.isArray(summary.value.actions), `${fixture.name} summary has an invalid structure`)
+    }
+    console.log('::notice title=OpenAI verified::English and Norwegian synthetic audio were transcribed and summarized in production.')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
   }
+} else if (accessToken) {
+  const test = await liveRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: 'Synthetic test. Ada will send the agenda Friday.' }))
+  assert(test.status === 200 || (test.status === 503 && test.value?.error === 'OpenAI is not configured on the backend.'),
+    `Authenticated backend health check returned HTTP ${test.status}`)
+  console.log('::warning title=Live AI smoke test pending::The existing access token works. Supply OMAR_API_OPENAI_API_KEY to run both speech tests.')
 } else {
   console.log('::warning title=Live AI smoke test pending::Configure both OMAR_API_ACCESS_TOKEN and OMAR_API_OPENAI_API_KEY and rerun this workflow.')
 }

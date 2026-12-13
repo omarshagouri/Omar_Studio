@@ -2,7 +2,7 @@ name: Deploy Meeting Assistant API
 
 on:
   push:
-    branches: [feat/meeting-assistant, feat/studio-native-baseline]
+    branches: [feat/meeting-assistant, feat/studio-native-baseline, feat/studio-ota-v030]
     paths: [backend/**, .github/workflows/meeting-api.yml]
   workflow_dispatch:
 
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/feat/meeting-assistant' || github.ref == 'refs/heads/feat/studio-native-baseline'
+    if: github.ref == 'refs/heads/feat/meeting-assistant' || github.ref == 'refs/heads/feat/studio-native-baseline' || github.ref == 'refs/heads/feat/studio-ota-v030'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,6 +26,14 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node --test backend/*.test.mjs
+      - name: Install the speech generator for live tests
+        env:
+          HAS_AI_KEY: ${{ secrets.OMAR_API_OPENAI_API_KEY != '' }}
+        run: |
+          if [ "$HAS_AI_KEY" = true ] && ! command -v espeak-ng >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends espeak-ng
+          fi
       - name: Deploy and verify the isolated API
         working-directory: backend
         env:
@@ -33,5 +41,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           OMAR_API_ACCESS_TOKEN: ${{ secrets.OMAR_API_ACCESS_TOKEN }}
           OMAR_API_OPENAI_API_KEY: ${{ secrets.OMAR_API_OPENAI_API_KEY }}
+          OMAR_API_PRESERVE_SETTINGS: ${{ github.ref == 'refs/heads/feat/studio-ota-v030' }}
           WRANGLER_SEND_METRICS: 'false'
         run: node deploy.mjs
