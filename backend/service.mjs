@@ -120,8 +120,8 @@ async function analyze(request, env, fetchProvider, binding) {
     }), 'application/json', !!meetingBinding)
     return result?.choices?.[0]?.message?.content
   }, async ai => {
-    const result = await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
-      ...prompt, response_format: { type: 'json_schema', json_schema: notesSchema }, max_tokens: 1500,
+    const result = await ai.run('@cf/meta/llama-3.1-8b-instruct-fp8', {
+      ...prompt, response_format: { type: 'json_schema', json_schema: notesSchema }, max_tokens: 1000,
     })
     return result?.response ?? result?.choices?.[0]?.message?.content ?? result
   }, meetingBinding)
