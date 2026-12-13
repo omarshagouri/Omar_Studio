@@ -5,6 +5,7 @@ These rules apply to every agent and task in this repository. Read them before m
 ## 1. Mandatory OTA-only development
 
 - Omar Studio v0.3.0 is installed on the owner's iPhone. The permanent native baseline is tag `ios-native-studio-v0.3.0`, runtime `93a65d7bc98fe0b1741473b273b422631cab7000`.
+- Every change or edit Should get a clear version number V x.x.x and it should be clearly visualize in settings 
 - All feature development and delivery must be wireless (signed OTA). No new IPA, native build, PC installation, Sideloadly setup, or dependency/native configuration change for feature updates. Do not change the native source, app configuration, dependency lockfile, native entitlements, bundle identity, or public OTA signing certificate. Do not restore the retired IPA workflow.
 - Use the installed microphone/recording controls, camera, system Photos and Files pickers, outgoing sharing, clipboard, local reminders and Keychain. Implement additional functionality in TypeScript/JavaScript or the authenticated backend. If a capability genuinely cannot be delivered on this runtime, find a compatible alternative; report an unavoidable limitation rather than silently changing the baseline.
 - Check the candidate runtime against the exact frozen fingerprint before publishing. A mismatch is a release blocker; resolve it without changing the native baseline. Apple signing renewal is separate from OTA feature delivery; do not promise OTA can renew Apple signing.
