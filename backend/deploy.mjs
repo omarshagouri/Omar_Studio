@@ -94,8 +94,9 @@ function requireSmokeSuccess(result, operation) {
   const providerError = result.value?.error
   const knownErrors = ['OpenAI is rate limited. Try again later.', 'OpenAI rejected the backend credentials.',
     'OpenAI could not process the request.', 'OpenAI timed out. Try again from the saved meeting.', 'No speech was transcribed.',
-    'AI processing is unavailable right now. Your meeting is saved and you can retry.']
-  throw new Error(`${operation} returned HTTP ${result.status}.${knownErrors.includes(providerError) ? ' ' + providerError : ''}`)
+    'AI processing is unavailable right now. Your meeting is saved and you can retry.', 'The AI service returned invalid notes.']
+  const code = ['invalid_summary_json', 'invalid_summary_fields'].includes(result.value?.code) ? ` (${result.value.code})` : ''
+  throw new Error(`${operation} returned HTTP ${result.status}${code}.${knownErrors.includes(providerError) ? ' ' + providerError : ''}`)
 }
 
 let smokeOrigin = origin

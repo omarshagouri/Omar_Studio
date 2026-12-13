@@ -66,7 +66,8 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
       assert.equal(input.task, 'transcribe')
       return { text: 'Ada sender budsjettet på fredag.' }
     }
-    assert.equal(input.response_format.type, 'json_object')
+    assert.equal(input.response_format.type, 'json_schema')
+    assert.deepEqual(input.response_format.json_schema.required, ['summary', 'decisions', 'actions'])
     return { response: { summary: 'Ada sender budsjettet.', decisions: [], actions: ['Send budsjettet på fredag.'] } }
   } } }
   const optIn = request => {
