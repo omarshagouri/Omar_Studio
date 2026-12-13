@@ -4,6 +4,7 @@ import Foundation
 import Security
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 
 public final class StudioDeviceModule: Module {
   private struct Session: Codable {
@@ -17,6 +18,7 @@ public final class StudioDeviceModule: Module {
   private let fm = FileManager.default
   private let maximumDuration: TimeInterval = 2_400
   private var paused = false
+  private var photoPicker: StudioPhotoPicker?
 
   private func connectionQuery() -> [String: Any] {
     [kSecClass as String: kSecClassGenericPassword,
@@ -168,6 +170,42 @@ public final class StudioDeviceModule: Module {
         status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
       }
       guard status == errSecSuccess else { throw self.fail("Could not save the backend connection in Keychain") }
+    }
+
+    AsyncFunction("pickPhoto") { (source: String, promise: Promise) in
+      guard self.photoPicker == nil,
+            let view = self.appContext?.utilities?.currentViewController(),
+            view.viewIfLoaded?.window != nil else {
+        return promise.reject(self.fail("A photo picker is already open or the app is inactive."))
+      }
+      guard source == "camera" || source == "library" else {
+        return promise.reject(self.fail("Invalid photo source."))
+      }
+      let picker = StudioPhotoPicker(promise: promise) { [weak self] in self?.photoPicker = nil }
+      self.photoPicker = picker
+      picker.present(from: view, source: source)
+    }.runOnQueue(.main)
+
+    AsyncFunction("scheduleReminder") { (id: String, at: Double) async throws -> Bool in
+      guard !id.isEmpty, id.count <= 100, at.isFinite, at > Date().timeIntervalSince1970 * 1000 else {
+        throw self.fail("Choose a reminder time in the future.")
+      }
+      let center = UNUserNotificationCenter.current()
+      guard try await center.requestAuthorization(options: [.alert, .sound]) else { return false }
+      let content = UNMutableNotificationContent()
+      content.title = "Omar Studio"
+      content.body = "You have a scheduled task. Open Omar Studio to review it."
+      content.sound = .default
+      let interval = max(1, at / 1000 - Date().timeIntervalSince1970)
+      let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+      try await center.add(UNNotificationRequest(identifier: "studio.task." + id, content: content, trigger: trigger))
+      return true
+    }
+
+    AsyncFunction("cancelReminder") { (id: String) in
+      let center = UNUserNotificationCenter.current()
+      center.removePendingNotificationRequests(withIdentifiers: ["studio.task." + id])
+      center.removeDeliveredNotifications(withIdentifiers: ["studio.task." + id])
     }
 
     AsyncFunction("copyText") { (value: String) in

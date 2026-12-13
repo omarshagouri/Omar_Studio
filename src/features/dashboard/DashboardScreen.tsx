@@ -13,6 +13,10 @@ export function DashboardScreen({ navigation }: NativeStackScreenProps<StudioRou
         icon="mic-outline"
         onPress={() => navigation.navigate('Meetings')}
       />
+      <NavigationRow title="Universal Capture" subtitle="Save text, photos and files" icon="scan-outline" onPress={() => navigation.navigate('Capture')} />
+      <NavigationRow title="Personal Secretary" subtitle="Tasks, deadlines and reminders" icon="calendar-outline" onPress={() => navigation.navigate('Secretary')} />
+      <NavigationRow title="Padel Intelligence" subtitle="Match results and partner trends" icon="trophy-outline" onPress={() => navigation.navigate('Padel')} />
+      <NavigationRow title="AmpCoreX Control Center" subtitle="Plan long-form and short-form production" icon="videocam-outline" onPress={() => navigation.navigate('AmpCoreX')} />
       <NavigationRow
         title="Settings"
         subtitle="Appearance and app information"

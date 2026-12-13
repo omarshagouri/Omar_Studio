@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.source = { :git => 'https://github.com/omarshagouri/Omar_Studio.git' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'AVFoundation', 'Security', 'UIKit'
+  s.frameworks = 'AVFoundation', 'Security', 'UIKit', 'PhotosUI', 'UserNotifications'
   s.source_files = '**/*.swift'
   s.swift_version = '5.0'
 end

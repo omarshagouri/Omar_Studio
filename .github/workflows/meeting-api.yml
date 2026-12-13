@@ -2,7 +2,7 @@ name: Deploy Meeting Assistant API
 
 on:
   push:
-    branches: [feat/meeting-assistant]
+    branches: [feat/meeting-assistant, feat/studio-native-baseline]
     paths: [backend/**, .github/workflows/meeting-api.yml]
   workflow_dispatch:
 
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/feat/meeting-assistant'
+    if: github.ref == 'refs/heads/feat/meeting-assistant' || github.ref == 'refs/heads/feat/studio-native-baseline'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,5 +33,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           OMAR_API_ACCESS_TOKEN: ${{ secrets.OMAR_API_ACCESS_TOKEN }}
           OMAR_API_OPENAI_API_KEY: ${{ secrets.OMAR_API_OPENAI_API_KEY }}
+          OMAR_BOOTSTRAP_ACCESS: ${{ github.ref_name == 'feat/studio-native-baseline' && '1' || '0' }}
           WRANGLER_SEND_METRICS: 'false'
         run: node deploy.mjs

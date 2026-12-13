@@ -2,18 +2,7 @@ name: Build OTA-enabled iPhone IPA
 
 on:
   push:
-    branches: [feat/signed-ota, feat/meeting-assistant]
-    paths:
-      - app.json
-      - app.config.js
-      - package.json
-      - package-lock.json
-      - modules/**
-      - .nvmrc
-      - .gitignore
-      - ota/certificate.pem
-      - ota/check-certificate.mjs
-      - .github/workflows/ios-ipa.yml
+    tags: [ios-native-*]
   workflow_dispatch:
 
 permissions:
@@ -21,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/feat/signed-ota' || github.ref == 'refs/heads/feat/meeting-assistant'
+    if: startsWith(github.ref, 'refs/tags/ios-native-') || (github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/studio-native-baseline')
     name: Archive and package unsigned OTA IPA
     runs-on: macos-26
     timeout-minutes: 45

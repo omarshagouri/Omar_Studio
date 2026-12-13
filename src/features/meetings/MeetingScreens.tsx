@@ -5,6 +5,8 @@ import type { StudioRoutes } from '../../app/routes'
 import { Action, Card, Label, NavigationRow, Screen } from '../../ui/components'
 import { ErrorText, Field } from '../../ui/Fields'
 import { analyze, transcribe } from '../../workspace/api'
+import { addFollowUps } from '../../workspace/model'
+import { useWorkspace } from '../../workspace/Workspace'
 import { device } from '../../workspace/native'
 import { formatDuration, formatMeetingDate, formatNotes, searchMeetings, type Meeting } from './model'
 import { useMeetingSession } from './session'
@@ -53,6 +55,7 @@ const processing = new Set<string>()
 
 export function MeetingDetailsScreen({ route }: NativeStackScreenProps<StudioRoutes, 'MeetingDetails'>) {
   const { history, patch, connection } = useMeetingSession()
+  const { change, ready: workspaceReady } = useWorkspace()
   const meeting = history.find(item => item.id === route.params.meetingId)
   const [progress, setProgress] = useState('')
   const [message, setMessage] = useState('')
@@ -142,6 +145,8 @@ export function MeetingDetailsScreen({ route }: NativeStackScreenProps<StudioRou
         <Action title="Edit summary" icon="create-outline" onPress={() => setDraft(meeting.notes?.summary ?? '')} />
         <Action title="Copy notes" icon="copy-outline" onPress={() => void shareSummary(meeting, true)} />
         <Action title="Share notes" icon="share-outline" onPress={() => void shareSummary(meeting, false)} />
+        {!!meeting.notes.actions.length && <Action title="Send actions to Secretary" icon="checkmark-outline" disabled={!workspaceReady}
+          onPress={() => void change(data => addFollowUps(data, 'Meeting ' + meeting.id, meeting.notes?.actions ?? []))} />}
       </> : <>
         <Action title="Save summary" icon="checkmark-outline" onPress={() => void saveSummary(meeting)} />
         <Action title="Cancel edit" icon="close-outline" onPress={() => setDraft(null)} />
