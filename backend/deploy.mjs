@@ -123,20 +123,22 @@ let smokeOrigin = origin
       await waitForBinding(smokeOrigin)
     }
     for (const fixture of [
-      { name: 'English', voice: 'en-us', text: 'This is a meeting about the budget. Ada will send the budget on Friday.', match: /budget/i },
-      { name: 'Norwegian', voice: 'nb', text: 'Dette er et møte om budsjettet. Ada sender budsjettet på fredag.', match: /budsjett/i },
+      { name: 'English', voice: 'en-us', text: 'This is a meeting about the budget. Ada will send the budget on Friday.', match: /budget/i, languages: ['en'] },
+      { name: 'Norwegian', voice: 'nb', text: 'Hei, og velkommen til møtet vårt i Oslo. Vi skal snakke norsk om budsjettet for neste år. Vi ble enige om å møtes igjen på fredag. Anna skal sende budsjettet til alle før møtet. Takk for at dere kom.', match: /budsj|fredag|takk|møt/i, languages: ['no', 'nb', 'nn'] },
     ]) {
       const wav = join(directory, `${fixture.voice}.wav`)
       const m4a = join(directory, `${fixture.voice}.m4a`)
       stage = `${fixture.name} speech generation`
-      execFileSync('espeak-ng', ['-v', fixture.voice, '-w', wav, fixture.text], { stdio: 'ignore' })
+      execFileSync('espeak-ng', ['-v', fixture.voice, '-s', '145', '-w', wav, fixture.text], { stdio: 'ignore' })
       stage = `${fixture.name} AAC encoding`
       execFileSync('ffmpeg', ['-loglevel', 'error', '-i', wav, '-ar', '24000', '-ac', '1', '-b:a', '48k', m4a])
       stage = `${fixture.name} transcription`
       const transcript = await smokeRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
       requireSmokeSuccess(transcript, stage)
       if (transcript.value?.provider === 'cloudflare') usedBackup = true
-      assert(typeof transcript.value?.text === 'string' && fixture.match.test(transcript.value.text), `${fixture.name} speech was not transcribed as expected`)
+      const detected = transcript.value?.language
+      assert(typeof transcript.value?.text === 'string' && fixture.match.test(transcript.value.text) &&
+        (!detected || fixture.languages.includes(detected)), `${fixture.name} speech was not transcribed as expected${detected ? ` (detected ${detected})` : ''}`)
       stage = `${fixture.name} summary`
       const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
       requireSmokeSuccess(summary, stage)

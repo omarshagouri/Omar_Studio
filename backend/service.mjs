@@ -96,7 +96,9 @@ async function transcribe(request, env, fetchProvider, binding) {
   }), binding)
   if (typeof value?.text !== 'string') throw problem('The transcription service returned an invalid response.', 502)
   if (!value.text.trim()) throw problem('No speech was transcribed.', 422, 'no_speech')
-  return json({ text: value.text, ...(provider === 'cloudflare' && { provider }) })
+  const language = value.transcription_info?.language
+  return json({ text: value.text, ...(provider === 'cloudflare' && { provider }),
+    ...(typeof language === 'string' && /^[a-z]{2,3}$/.test(language) && { language }) })
 }
 
 async function analyze(request, env, fetchProvider, binding) {

@@ -65,7 +65,7 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
     if (model.includes('whisper')) {
       assert.deepEqual(new Uint8Array(Buffer.from(input.audio, 'base64')), recorderFile)
       assert.equal(input.task, 'transcribe')
-      return { text: 'Ada sender budsjettet på fredag.' }
+      return { text: 'Ada sender budsjettet på fredag.', transcription_info: { language: 'no' } }
     }
     assert.match(input.messages[0].content, /summary .*decisions .*actions/)
     return { response: '```json\n{"summary":"Ada sender budsjettet.","decisions":[],"actions":["Send budsjettet på fredag."]}\n```' }
@@ -76,7 +76,7 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
   }
   const rejected = async () => new Response(null, { status: 401 })
   const speech = await handleRequest(optIn(endpoint('/v1/transcribe', recorderFile, 'audio/mp4')), aiEnv, rejected)
-  assert.deepEqual(await speech.json(), { text: 'Ada sender budsjettet på fredag.', provider: 'cloudflare' })
+  assert.deepEqual(await speech.json(), { text: 'Ada sender budsjettet på fredag.', provider: 'cloudflare', language: 'no' })
   const summary = await handleRequest(optIn(textRequest()), aiEnv, async () => { throw new TypeError('connection failure') })
   assert.equal((await summary.json()).provider, 'cloudflare')
   assert.equal((await handleRequest(textRequest(), aiEnv, rejected)).status, 502)
