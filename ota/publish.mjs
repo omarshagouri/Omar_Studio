@@ -1,7 +1,7 @@
 import { AwsClient } from 'aws4fetch'
 import { Buffer } from 'node:buffer'
 import { createHash, createPrivateKey, randomUUID, sign, X509Certificate } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { appendFile, readFile } from 'node:fs/promises'
 import { basename, resolve, sep } from 'node:path'
 
 const origin = 'https://omar-updates.ampcorex.com'
@@ -98,6 +98,7 @@ async function main() {
     },
   })
   console.log(`Published ${kind} ${id} for iOS runtime ${runtime}`)
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `update_id=${id}\n`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {

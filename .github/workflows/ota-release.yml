@@ -14,7 +14,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-gate:
+    if: ${{ !startsWith(github.ref_name, 'ota-ios-release-audit-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      PUBLISH_ENABLED: ${{ vars.OMAR_OTA_PUBLISH_ENABLED }}
+    steps:
+      - name: Confirm production publishing is enabled
+        run: |
+          if [ "$PUBLISH_ENABLED" != true ]; then
+            echo '::error title=Production publishing disabled::Set the OMAR_OTA_PUBLISH_ENABLED repository Actions variable to true, then rerun all jobs.'
+            exit 1
+          fi
+
   publish:
+    needs: release-gate
     if: ${{ vars.OMAR_OTA_PUBLISH_ENABLED == 'true' && !startsWith(github.ref_name, 'ota-ios-release-audit-') }}
     runs-on: ubuntu-latest
     environment: ota-production
@@ -44,6 +59,9 @@ jobs:
           set -euo pipefail
           runtime="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"
           [[ "$runtime" =~ ^[a-f0-9]{40}$ ]]
+          if [ "$GITHUB_REF_NAME" = ota-ios-release-test-001 ]; then
+            test "$runtime" = 9d0bdf833efdb5564792d5ce1bf8874ac996128a
+          fi
           case "$GITHUB_REF_NAME" in
             ota-ios-release-*)
               kind=update
@@ -55,6 +73,7 @@ jobs:
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
       - name: Sign and publish
+        id: publish
         env:
           OTA_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -63,6 +82,12 @@ jobs:
           OTA_RUNTIME: ${{ steps.prepare.outputs.runtime }}
           OTA_KIND: ${{ steps.prepare.outputs.kind }}
         run: node ota/publish.mjs "$OTA_KIND" "$OTA_RUNTIME" "${RUNNER_TEMP}/omar-ota"
+      - name: Verify the production manifest and assets
+        if: steps.prepare.outputs.kind == 'update'
+        env:
+          OTA_RUNTIME: ${{ steps.prepare.outputs.runtime }}
+          UPDATE_ID: ${{ steps.publish.outputs.update_id }}
+        run: node ota/verify-release.mjs "$OTA_RUNTIME" "$UPDATE_ID"
 
   compatibility:
     if: startsWith(github.ref_name, 'ota-ios-release-audit-')
