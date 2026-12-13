@@ -106,7 +106,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -127,7 +127,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          baseline="$(git rev-parse HEAD^)"
+          native_tag="$(git describe --tags --match 'ios-native-*' --abbrev=0 2>/dev/null || true)"
+          if [ -n "$native_tag" ]; then
+            baseline="$(git rev-parse "$native_tag^{commit}")"
+          else
+            baseline="$(git rev-parse HEAD^)"
+          fi
           run_id="$(gh run list --workflow ios-ipa.yml --commit "$baseline" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
           test -n "$run_id"
           dir="$RUNNER_TEMP/ota-baseline"
