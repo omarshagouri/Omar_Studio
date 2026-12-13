@@ -68,7 +68,7 @@ export async function publish({ kind, runtime, exportDirectory, key, certificate
 
   const body = JSON.stringify(payload)
   const signature = sign('RSA-SHA256', Buffer.from(body), key).toString('base64')
-  const envelope = JSON.stringify({ kind, body, signature: `sig=:${signature}:, keyid="${keyId}", alg="rsa-v1_5-sha256"` })
+  const envelope = JSON.stringify({ kind, body, signature: `sig="${signature}", keyid="${keyId}", alg="rsa-v1_5-sha256"` })
   await put(`releases/ios/${runtime}/${id}.json`, envelope, 'application/json')
   // Publish the pointer only after every referenced object is available.
   await put(`channels/ios/${runtime}.json`, envelope, 'application/json')

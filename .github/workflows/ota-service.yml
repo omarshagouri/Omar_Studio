@@ -3,6 +3,7 @@ name: Deploy Omar Studio OTA service
 on:
   push:
     branches: [feat/signed-ota]
+    tags: [ota-service-deploy-quoted-signature]
     paths:
       - .github/workflows/ota-service.yml
       - ota/functions/**
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/feat/signed-ota'
+    if: github.ref == 'refs/heads/feat/signed-ota' || github.ref == 'refs/tags/ota-service-deploy-quoted-signature'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

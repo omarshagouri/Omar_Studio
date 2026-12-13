@@ -16,7 +16,7 @@ const headers = { 'expo-platform': 'ios', 'expo-protocol-version': '1', 'expo-ru
 const manifest = await fetch(origin + '/manifest', { ...options(), headers })
 assert.equal(manifest.status, 200)
 assert.equal(manifest.headers.get('expo-protocol-version'), '1')
-const signature = /^sig=:([A-Za-z0-9+/]+={0,2}):, keyid="([a-f0-9]{64})", alg="rsa-v1_5-sha256"$/.exec(
+const signature = /^sig="([A-Za-z0-9+/]+={0,2})", keyid="([a-f0-9]{64})", alg="rsa-v1_5-sha256"$/.exec(
   manifest.headers.get('expo-signature') ?? '',
 )
 assert.equal(signature?.[2], keyId, 'The live manifest must use the production certificate')
