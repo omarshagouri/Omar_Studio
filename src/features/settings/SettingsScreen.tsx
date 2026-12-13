@@ -7,6 +7,7 @@ export function SettingsScreen() {
   return (
     <Screen>
       <Label variant="title">Settings</Label>
+      <Label variant="caption" tone="muted">OTA Test 001</Label>
       <Card>
         <Label variant="heading">Appearance</Label>
         <Label tone="muted">Follows iPhone settings · {isDark ? 'Dark' : 'Light'}</Label>

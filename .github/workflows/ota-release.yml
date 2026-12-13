@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   publish:
-    if: vars.OMAR_OTA_PUBLISH_ENABLED == 'true'
+    if: ${{ vars.OMAR_OTA_PUBLISH_ENABLED == 'true' && !startsWith(github.ref_name, 'ota-ios-release-audit-') }}
     runs-on: ubuntu-latest
     environment: ota-production
     timeout-minutes: 25
@@ -63,3 +63,73 @@ jobs:
           OTA_RUNTIME: ${{ steps.prepare.outputs.runtime }}
           OTA_KIND: ${{ steps.prepare.outputs.kind }}
         run: node ota/publish.mjs "$OTA_KIND" "$OTA_RUNTIME" "${RUNNER_TEMP}/omar-ota"
+
+  compatibility:
+    if: startsWith(github.ref_name, 'ota-ios-release-audit-')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 15
+    env:
+      OMAR_REQUIRE_OTA: '1'
+      EXPO_NO_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Verify candidate dependencies, certificate and iOS bundle
+        run: |
+          node ota/check-certificate.mjs
+          npm run typecheck
+          npm run lint
+          npm test
+          npm ls --all > /dev/null
+          EXPO_OFFLINE=1 npx --no-install expo install --check
+          npx --no-install expo export --platform ios --output-dir "$RUNNER_TEMP/ota-audit-export"
+      - name: Compare against the archived production IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          baseline="$(git rev-parse HEAD^)"
+          run_id="$(gh run list --workflow ios-ipa.yml --commit "$baseline" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          test -n "$run_id"
+          dir="$RUNNER_TEMP/ota-baseline"
+          gh run download "$run_id" --name Omar-Studio-OTA.ipa --dir "$dir"
+          (cd "$dir" && sha256sum --check Omar-Studio-OTA.ipa.sha256)
+          embedded="$(unzip -p "$dir/Omar-Studio-OTA.ipa" 'Payload/*.app/EXUpdates.bundle/fingerprint')"
+          candidate="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"
+          [[ "$candidate" =~ ^[a-f0-9]{40}$ ]]
+          test "$embedded" = "$candidate"
+          printf '::notice title=Installed IPA fingerprint match::%s matches production IPA build %s.\n' "$candidate" "$run_id"
+
+  credential-audit:
+    name: Read-only key and R2 audit (no publication)
+    if: startsWith(github.ref_name, 'ota-ios-release-audit-')
+    needs: compatibility
+    runs-on: ubuntu-latest
+    environment: ota-production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci --ignore-scripts
+      - run: node ota/check-certificate.mjs
+      - name: Verify signing key and authenticate to R2 without writes
+        env:
+          OTA_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node ota/audit-release.mjs
