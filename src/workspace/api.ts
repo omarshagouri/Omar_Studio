@@ -22,20 +22,20 @@ export function supportsMeetingFallback(url: string) {
   return base === defaultBackend || base === 'https://omar-api.ampcorex.com'
 }
 
-async function request(connection: Connection, path: string, body: string | File, contentType: string,
-  { acceptSilence = false, allowFallback = false } = {}): Promise<unknown> {
+async function request(connection: Connection, path: string, body: string | File | null, contentType: string | undefined,
+  { acceptSilence = false, allowFallback = false, timeoutMs = 180_000 } = {}): Promise<unknown> {
   const base = normalizeBackendUrl(connection.url)
   if (!base || !connection.token) throw new Error('Connect your private backend in Settings first.')
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 180_000)
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetch(base + path, {
-      method: 'POST', signal: controller.signal, redirect: 'error', credentials: 'omit',
+      method: body === null ? 'GET' : 'POST', signal: controller.signal, redirect: 'error', credentials: 'omit',
       headers: {
-        Authorization: 'Bearer ' + connection.token, 'Content-Type': contentType,
+        Authorization: 'Bearer ' + connection.token, ...(contentType && { 'Content-Type': contentType }),
         ...(allowFallback && supportsMeetingFallback(base) && { 'X-Omar-AI-Fallback': 'cloudflare' }),
       },
-      body,
+      body: body ?? undefined,
     })
     const value = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null
     if (!response.ok) {
@@ -52,6 +52,15 @@ async function request(connection: Connection, path: string, body: string | File
   } finally {
     clearTimeout(timeout)
   }
+}
+
+export async function getMeetingEmailRecipient(connection: Connection): Promise<string> {
+  const value = await request(connection, '/v1/meeting-email-recipient', null, undefined, { timeoutMs: 12_000 }) as
+    { recipient?: unknown } | null
+  if (typeof value?.recipient !== 'string' || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(value.recipient)) {
+    throw new Error('The backend did not return a valid email recipient.')
+  }
+  return value.recipient
 }
 
 export async function transcribe(connection: Connection, uri: string, acceptSilence = false, allowFallback = false): Promise<string> {

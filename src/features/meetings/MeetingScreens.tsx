@@ -1,16 +1,16 @@
 import { useRef, useState } from 'react'
-import { ActivityIndicator, Alert, Share, View } from 'react-native'
+import { ActivityIndicator, Alert, Linking, Share, View } from 'react-native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import type { StudioRoutes } from '../../app/routes'
 import { Action, Card, Label, NavigationRow, Screen } from '../../ui/components'
 import { ErrorText, Field } from '../../ui/Fields'
-import { supportsMeetingFallback, type Notes } from '../../workspace/api'
+import { getMeetingEmailRecipient, supportsMeetingFallback, type Notes } from '../../workspace/api'
 import { addFollowUps } from '../../workspace/model'
 import { useWorkspace } from '../../workspace/Workspace'
 import { device } from '../../workspace/native'
 import { previewRecording } from './audio'
 import { MeetingAction, MeetingActions, MeetingTabs, RecordingRow, type MeetingTab } from './MeetingControls'
-import { formatDuration, formatMeetingDate, formatNotes, recordingSegments, searchMeetings } from './model'
+import { formatDuration, formatMeetingDate, formatNotes, recordingSegments, searchMeetings, type Meeting } from './model'
 import { processMeeting } from './processing'
 import { useMeetingSession } from './session'
 
@@ -23,9 +23,24 @@ function confirmDeletion(title: string, remove: () => Promise<void>) {
   ])
 }
 
+function promptRename(meeting: Meeting, save: (id: string, values: Partial<Meeting>) => Promise<void>) {
+  Alert.prompt('Rename meeting', undefined, [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Save', onPress: input => {
+      const title = input?.trim()
+      if (!title) {
+        Alert.alert('Enter a meeting name', undefined, [{ text: 'OK', onPress: () => promptRename(meeting, save) }])
+        return
+      }
+      if (title === meeting.title) return
+      void save(meeting.id, { title }).catch(() => Alert.alert('Could not rename the meeting', 'Try again from Meeting history.'))
+    } },
+  ], 'plain-text', meeting.title)
+}
+
 export function MeetingsScreen({ navigation }: NativeStackScreenProps<StudioRoutes, 'Meetings'>) {
   const { history, recording, start, pause, resume, stop, createNotes, busy, ready, error, recordingError, recordingNotice,
-    deleteMeetings, deletionPending, historyNotice, retryDeletions } = useMeetingSession()
+    patch, deleteMeetings, deletionPending, historyNotice, retryDeletions } = useMeetingSession()
   const [title, setTitle] = useState('')
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
@@ -101,10 +116,15 @@ export function MeetingsScreen({ navigation }: NativeStackScreenProps<StudioRout
       title={`${selected.includes(meeting.id) ? 'Deselect' : 'Select'} ${meeting.title}`}
       icon={selected.includes(meeting.id) ? 'checkbox-outline' : 'square-outline'} disabled={deleting}
       onPress={() => setSelected(items => items.includes(meeting.id) ? items.filter(id => id !== meeting.id) : [...items, meeting.id])} />
-      : <NavigationRow key={meeting.id} title={meeting.title}
-      subtitle={formatMeetingDate(meeting.startedAt) + ' · ' +
-        (meeting.notes ? 'Summary ready' : meeting.transcript ? 'Transcript saved' : recordingSegments(meeting).length ? 'Audio saved' : 'Saved meeting')}
-      icon="document-text-outline" onPress={() => navigation.navigate('MeetingDetails', { meetingId: meeting.id })} />)}
+      : <View key={meeting.id} style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <View style={{ flex: 1 }}>
+          <NavigationRow title={meeting.title} subtitle={formatMeetingDate(meeting.startedAt) + ' · ' +
+            (meeting.notes ? 'Summary ready' : meeting.transcript ? 'Transcript saved' : recordingSegments(meeting).length ? 'Audio saved' : 'Saved meeting')}
+          icon="document-text-outline" onPress={() => navigation.navigate('MeetingDetails', { meetingId: meeting.id })} />
+        </View>
+        <MeetingAction title={`Rename meeting ${meeting.title}`} icon="pencil-outline" iconOnly disabled={deleting}
+          onPress={() => promptRename(meeting, patch)} />
+      </View>)}
   </Screen>
 }
 
@@ -161,6 +181,7 @@ export function MeetingDetailsScreen({ route, navigation }: NativeStackScreenPro
   return <Screen>
     <Label variant="title">{meeting.title}</Label>
     <Label variant="caption" tone="muted">{formatMeetingDate(meeting.startedAt)}{parts.length > 1 ? ` · ${formatDuration(meeting.durationMs)} total` : ''}</Label>
+    <MeetingAction title="Rename meeting" icon="pencil-outline" disabled={busy || editing} onPress={() => promptRename(meeting, patch)} />
     {parts.map((part, index) => {
       const title = parts.length === 1 ? 'Recording' : `Recording part ${index + 1}`
       return <RecordingRow key={part.id} title={title} duration={formatDuration(part.durationMs)}
@@ -229,6 +250,13 @@ export function MeetingDetailsScreen({ route, navigation }: NativeStackScreenPro
             })} />
             <MeetingAction title="Share" icon="share-outline" disabled={busy} onPress={() => void run('Sharing…', async () => {
               await Share.share({ message: formatNotes(notes), title: meeting.title })
+            })} />
+            <MeetingAction title="Email summary" icon="mail-outline" disabled={busy} onPress={() => void run('Opening Gmail…', async () => {
+              const to = await getMeetingEmailRecipient(connection)
+              const subject = 'Meeting summary — ' + meeting.title.trim().replace(/\s+/g, ' ')
+              const query = new URLSearchParams({ to, subject, body: formatNotes(notes) }).toString().replace(/\+/g, '%20')
+              try { await Linking.openURL('googlegmail:///co?' + query) }
+              catch { throw new Error('Could not open Gmail. Install the Gmail app and sign in to your account, then try again.') }
             })} />
             {!!notes.actions.length && <MeetingAction title="Send actions to Secretary" icon="checkmark-outline" disabled={busy || !workspaceReady}
               onPress={() => void run('Saving actions…', async () => {

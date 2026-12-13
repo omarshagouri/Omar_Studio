@@ -130,7 +130,7 @@ let smokeOrigin = origin
       stage = 'isolated test deployment'
       // Test the same deployed Pages code and binding without sending the existing iPhone token to CI.
       const name = `omar-meeting-smoke-${randomBytes(6).toString('hex')}`
-      await Promise.all(['public', 'functions', 'service.mjs', 'meeting-email.json'].map(path => cp(path, join(directory, path), { recursive: true })))
+      await Promise.all(['public', 'functions', 'service.mjs', 'meeting-email.mjs'].map(path => cp(path, join(directory, path), { recursive: true })))
       const config = (await readFile('wrangler.toml', 'utf8')).replace(/^name = .*$/m, `name = ${JSON.stringify(name)}`)
       await writeFile(join(directory, 'wrangler.toml'), `${config}\n[vars]\nSTUDIO_ACCESS_TOKEN = ${JSON.stringify(smokeToken)}\n`, { mode: 0o600 })
       wrangler(['project', 'create', name, '--production-branch', 'production'], undefined, directory)

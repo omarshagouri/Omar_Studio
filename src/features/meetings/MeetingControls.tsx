@@ -5,15 +5,17 @@ import { radius, spacing, useStudioTheme } from '../../ui/theme'
 
 type Icon = ComponentProps<typeof Glyph>['name']
 
-export function MeetingAction({ title, icon, onPress, disabled = false, destructive = false }: {
-  title: string; icon?: Icon; onPress: () => void; disabled?: boolean; destructive?: boolean
+export function MeetingAction({ title, icon, onPress, disabled = false, destructive = false, iconOnly = false }: {
+  title: string; icon?: Icon; onPress: () => void; disabled?: boolean; destructive?: boolean; iconOnly?: boolean
 }) {
   const { colors } = useStudioTheme()
   const tone = destructive ? colors.danger : colors.accent
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => [styles.action, { backgroundColor: pressed ? colors.tint : 'transparent', opacity: disabled ? 0.5 : 1 }]}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={iconOnly ? title : undefined}
+    accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => [styles.action, iconOnly && styles.iconAction,
+      { backgroundColor: pressed ? colors.tint : 'transparent', opacity: disabled ? 0.5 : 1 }]}>
     {icon && !destructive && <Glyph name={icon} size={18} />}
-    <Text style={[styles.actionText, { color: tone }]}>{title}</Text>
+    {!iconOnly && <Text style={[styles.actionText, { color: tone }]}>{title}</Text>}
   </Pressable>
 }
 
@@ -53,6 +55,7 @@ export function RecordingRow({ title, duration, disabled, onPress }: {
 const styles = StyleSheet.create({
   action: { minHeight: 44, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, flexDirection: 'row',
     alignItems: 'center', gap: spacing.xs, borderRadius: radius.control, alignSelf: 'flex-start' },
+  iconAction: { minWidth: 44, alignSelf: 'center', justifyContent: 'center' },
   actionText: { fontSize: 15, fontWeight: '600', flexShrink: 1 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs },
   tabs: { flexDirection: 'row', gap: 4, padding: 4, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control },

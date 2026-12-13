@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync, timingSafeEqual } from 'node:crypto'
-import meetingEmail from './meeting-email.json' with { type: 'json' }
+import { sealedRecipient } from './meeting-email.mjs'
 
 const audioLimit = 16 * 1024 * 1024
 const textLimit = 512 * 1024
@@ -31,7 +31,7 @@ function meetingEmailRecipient(env) {
   if (!env.STUDIO_ACCESS_TOKEN) return null
   // Keep the address out of the public repository and update bundle. Only the matching backend token can open it.
   try {
-    const sealed = Buffer.from(meetingEmail.sealedRecipient, 'base64url')
+    const sealed = Buffer.from(sealedRecipient, 'base64url')
     const key = new Uint8Array(hkdfSync('sha256', env.STUDIO_ACCESS_TOKEN, '', 'omar-studio-meeting-email-v1', 32))
     const decipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12))
     decipher.setAuthTag(sealed.subarray(12, 28))
