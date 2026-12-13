@@ -38,7 +38,7 @@ for (const asset of assets) {
   const digest = createHash('sha256').update(bytes).digest()
   assert.equal(asset.hash, digest.toString('base64url'), `Manifest hash mismatch for ${asset.key}`)
   assert.equal(url.pathname, '/assets/' + digest.toString('hex'))
-  if (asset === update.launchAsset && process.env.GITHUB_REF_NAME === 'ota-ios-release-test-001') {
+  if (asset === update.launchAsset && /^ota-ios-release-test-001(?:-|$)/.test(process.env.GITHUB_REF_NAME ?? '')) {
     assert(bytes.includes('OTA Test 001'), 'The served bundle must contain the test label')
   }
 }

@@ -75,6 +75,46 @@ export async function publish({ kind, runtime, exportDirectory, key, certificate
   return id
 }
 
+async function r2Failure(response, path) {
+  // R2 signature errors can include canonical requests and access-key identifiers.
+  // Keep only the structured provider code and request ID in CI output.
+  const xml = await response.text().catch(() => '')
+  const code = /<Code>([A-Za-z][A-Za-z0-9_]{0,79})<\/Code>/.exec(xml)?.[1] ?? 'Unknown'
+  const requestId = /<RequestId>([A-Za-z0-9_-]{1,100})<\/RequestId>/.exec(xml)?.[1]
+  return `R2 PUT ${path} returned HTTP ${response.status}, code ${code}${requestId ? `, request ID ${requestId}` : ''}`
+}
+
+export function createR2Put({ r2, account, diagnosePreviousSigning = false }) {
+  return async (path, body, contentType) => {
+    const url = `https://${account}.r2.cloudflarestorage.com/${bucket}/${path}`
+    const options = { method: 'PUT', redirect: 'error', body }
+    const headers = { 'content-type': contentType }
+
+    if (diagnosePreviousSigning) {
+      diagnosePreviousSigning = false
+      const previous = await r2.fetch(url, { ...options, headers })
+      if (previous.ok) {
+        console.log('::notice title=R2 legacy PUT diagnostic::The previous signing mode accepted the first asset.')
+        return
+      }
+      const detail = await r2Failure(previous, path)
+      console.log(`::notice title=R2 legacy PUT diagnostic::${detail}`)
+      if (previous.status !== 400 && previous.status !== 403) throw new Error(detail)
+    }
+
+    const digest = createHash('sha256').update(body).digest('hex')
+    const response = await r2.fetch(url, {
+      ...options,
+      headers: { ...headers, 'x-amz-content-sha256': digest },
+    })
+    if (!response.ok) {
+      const detail = await r2Failure(response, path)
+      console.log(`::error title=R2 payload-signed upload failed::${detail}`)
+      throw new Error(detail)
+    }
+  }
+}
+
 async function main() {
   const [kind, runtime, exportDirectory] = process.argv.slice(2)
   const account = required('CLOUDFLARE_ACCOUNT_ID', process.env.CLOUDFLARE_ACCOUNT_ID)
@@ -89,13 +129,10 @@ async function main() {
   const certificate = await readFile(new URL('./certificate.pem', import.meta.url))
   const id = await publish({
     kind, runtime, exportDirectory, key, certificate,
-    async put(path, body, contentType) {
-      const response = await r2.fetch(
-        `https://${account}.r2.cloudflarestorage.com/${bucket}/${path}`,
-        { method: 'PUT', headers: { 'content-type': contentType }, body },
-      )
-      if (!response.ok) throw new Error(`R2 upload failed for ${path} (HTTP ${response.status})`)
-    },
+    put: createR2Put({
+      r2, account,
+      diagnosePreviousSigning: process.env.R2_DIAGNOSE_PREVIOUS_SIGNING === '1',
+    }),
   })
   console.log(`Published ${kind} ${id} for iOS runtime ${runtime}`)
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `update_id=${id}\n`)
