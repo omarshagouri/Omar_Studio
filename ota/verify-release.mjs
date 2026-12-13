@@ -46,6 +46,9 @@ for (const asset of assets) {
       assert(bytes.includes(label), `The served bundle is missing ${label}`)
     }
   }
+  if (asset === update.launchAsset && process.env.GITHUB_REF_NAME === 'ota-ios-release-studio-v030-002-connection') {
+    assert(bytes.includes('Omar Studio reuses it automatically.'), 'The served bundle must include the saved-connection settings')
+  }
 }
 
 const unrelatedRuntime = randomBytes(20).toString('hex')
