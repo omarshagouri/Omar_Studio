@@ -16,7 +16,7 @@ export async function processMeeting(
     for (const [index, part] of parts.entries()) {
       if (part.transcript !== undefined) continue
       progress(`Transcribing part ${index + 1} of ${parts.length}…`)
-      const text = await transcribe(connection, recordingFile(part.id).uri, true)
+      const text = await transcribe(connection, recordingFile(part.id).uri, true, true)
       parts[index] = { ...part, transcript: text }
       await save(item.id, { segments: [...parts] })
     }
@@ -30,11 +30,11 @@ export async function processMeeting(
     const digests: string[] = []
     for (const [index, section] of sections.entries()) {
       progress(`Summarizing section ${index + 1} of ${sections.length}…`)
-      digests.push(formatNotes(await analyze(connection, section, 'meeting')).slice(0, 8_000))
+      digests.push(formatNotes(await analyze(connection, section, 'meeting', true)).slice(0, 8_000))
     }
     sections = transcriptSections(digests.join('\n\n'))
   }
   progress('Generating summary, decisions and action items…')
-  const notes = await analyze(connection, sections[0]!, 'meeting')
+  const notes = await analyze(connection, sections[0]!, 'meeting', true)
   await save(item.id, { notes, status: 'processed' })
 }
