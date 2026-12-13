@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
+import { handleRequest } from './service.mjs'
 
 const project = 'ampcorex-omar-api'
 const domain = 'omar-api.ampcorex.com'
@@ -51,7 +53,10 @@ if (!preserveSettings && !domains.some(item => item.name === domain)) {
 }
 
 if (!preserveSettings && accessToken) wrangler(['secret', 'put', 'STUDIO_ACCESS_TOKEN', '--project-name', project], accessToken)
-if (openAIKey) wrangler(['secret', 'put', 'OPENAI_API_KEY', '--project-name', project], openAIKey)
+if (openAIKey) {
+  wrangler(['secret', 'put', 'OPENAI_API_KEY', '--project-name', project], openAIKey)
+  console.log('::notice title=OpenAI secret configured::Cloudflare accepted OPENAI_API_KEY.')
+}
 wrangler(['deploy', 'public', '--project-name', project, '--branch', 'production'])
 
 const target = settings.subdomain
@@ -70,15 +75,20 @@ const unauthorized = await fetch(origin + '/v1/analyze', { method: 'POST', redir
 assert.equal(unauthorized.status, 401, 'The deployed API must reject unauthenticated analysis.')
 const status = domains.find(item => item.name === domain)?.status
 console.log(`::notice title=Meeting API deployed::${origin}; Namecheap CNAME omar-api → ${target}; custom domain ${status}.`)
-async function liveRequest(path, type, body) {
-  const response = await fetch(origin + path, {
+const smokeToken = accessToken || randomBytes(32).toString('hex')
+async function smokeRequest(path, type, body) {
+  const request = new Request(origin + path, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(178_000),
-    headers: { 'Content-Type': type, Authorization: 'Bearer ' + accessToken }, body,
+    headers: { 'Content-Type': type, Authorization: 'Bearer ' + smokeToken }, body,
+  })
+  // The original Keychain token can stay out of CI. In that case test the same API handler in-process against live OpenAI.
+  const response = accessToken ? await fetch(request) : await handleRequest(request, {
+    STUDIO_ACCESS_TOKEN: smokeToken, OPENAI_API_KEY: openAIKey,
   })
   return { status: response.status, value: await response.json().catch(() => null) }
 }
 
-if (openAIKey && accessToken) {
+if (openAIKey) {
   const directory = await mkdtemp(join(tmpdir(), 'omar-meeting-smoke-'))
   try {
     for (const fixture of [
@@ -89,23 +99,24 @@ if (openAIKey && accessToken) {
       const m4a = join(directory, `${fixture.voice}.m4a`)
       execFileSync('espeak-ng', ['-v', fixture.voice, '-w', wav, fixture.text], { stdio: 'ignore' })
       execFileSync('ffmpeg', ['-loglevel', 'error', '-i', wav, '-ar', '24000', '-ac', '1', '-b:a', '48k', m4a])
-      const transcript = await liveRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
+      const transcript = await smokeRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
       assert.equal(transcript.status, 200, `${fixture.name} transcription returned HTTP ${transcript.status}`)
       assert(typeof transcript.value?.text === 'string' && fixture.match.test(transcript.value.text), `${fixture.name} speech was not transcribed as expected`)
-      const summary = await liveRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
+      const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
       assert.equal(summary.status, 200, `${fixture.name} summary returned HTTP ${summary.status}`)
       assert(typeof summary.value?.summary === 'string' && summary.value.summary.trim() &&
         Array.isArray(summary.value.decisions) && Array.isArray(summary.value.actions), `${fixture.name} summary has an invalid structure`)
     }
-    console.log('::notice title=OpenAI verified::English and Norwegian synthetic audio were transcribed and summarized in production.')
+    const mode = accessToken ? 'via the production URL' : 'with the deployed API handler and live OpenAI from CI'
+    console.log(`::notice title=OpenAI verified::English and Norwegian synthetic audio were transcribed and summarized ${mode}.`)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
 } else if (accessToken) {
-  const test = await liveRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: 'Synthetic test. Ada will send the agenda Friday.' }))
+  const test = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: 'Synthetic test. Ada will send the agenda Friday.' }))
   assert(test.status === 200 || (test.status === 503 && test.value?.error === 'OpenAI is not configured on the backend.'),
     `Authenticated backend health check returned HTTP ${test.status}`)
   console.log('::warning title=Live AI smoke test pending::The existing access token works. Supply OMAR_API_OPENAI_API_KEY to run both speech tests.')
 } else {
-  console.log('::warning title=Live AI smoke test pending::Configure both OMAR_API_ACCESS_TOKEN and OMAR_API_OPENAI_API_KEY and rerun this workflow.')
+  console.log('::warning title=Live AI smoke test pending::Configure OMAR_API_OPENAI_API_KEY and rerun this workflow.')
 }
