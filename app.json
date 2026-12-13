@@ -2,14 +2,24 @@
   "expo": {
     "name": "Omar Studio",
     "slug": "omar-studio",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "portrait",
-    "platforms": ["ios"],
+    "platforms": [
+      "ios"
+    ],
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.omarshagouri.omarstudio",
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Omar Studio records meetings when you explicitly start a recording.",
+        "UIBackgroundModes": [
+          "audio"
+        ]
+      }
     },
-    "plugins": ["expo-font"]
+    "plugins": [
+      "expo-font"
+    ]
   }
 }

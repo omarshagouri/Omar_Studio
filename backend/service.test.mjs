@@ -1,0 +1,51 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { handleRequest } from './service.mjs'
+
+const token = 'test-only-token-' + 'a'.repeat(32)
+const env = { STUDIO_ACCESS_TOKEN: token, OPENAI_API_KEY: 'fake-provider-key' }
+const base = 'https://private-backend.example'
+const endpoint = (path, body, type, auth = token) => new Request(base + path, {
+  method: 'POST', headers: { authorization: 'Bearer ' + auth, 'content-type': type }, body,
+})
+const textRequest = (kind = 'meeting') => endpoint('/v1/analyze', JSON.stringify({ kind, text: 'Ada will send the plan Friday.' }), 'application/json')
+const recorderFile = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 77, 52, 65, 32])
+
+test('health and authenticated routes fail closed without a token', async () => {
+  assert.equal((await handleRequest(new Request(base + '/health'), {})).status, 200)
+  const unauthorized = await handleRequest(endpoint('/v1/analyze', '{}', 'application/json', 'wrong'), env, assert.fail)
+  assert.equal(unauthorized.status, 401)
+  assert.equal(unauthorized.headers.get('cache-control'), 'no-store')
+  assert.equal((await handleRequest(textRequest(), { STUDIO_ACCESS_TOKEN: token }, assert.fail)).status, 503)
+})
+
+test('validates audio and sends it to the transcription endpoint without redirects', async () => {
+  assert.equal((await handleRequest(endpoint('/v1/transcribe', 'not audio', 'audio/mp4'), env, assert.fail)).status, 400)
+  const response = await handleRequest(endpoint('/v1/transcribe', recorderFile, 'audio/mp4'), env, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/audio/transcriptions')
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.headers.Authorization, 'Bearer fake-provider-key')
+    assert.deepEqual(new Uint8Array(await options.body.get('file').arrayBuffer()), recorderFile)
+    return Response.json({ text: 'Ada will send the plan Friday.' })
+  })
+  assert.deepEqual(await response.json(), { text: 'Ada will send the plan Friday.' })
+})
+
+test('uses a common analysis contract and filters provider metadata', async () => {
+  const response = await handleRequest(textRequest('task'), env, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/chat/completions')
+    assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).kind, 'task')
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      summary: 'Review the plan.', decisions: [], actions: ['Ada sends the plan Friday.'], internal: 'ignore',
+    }) } }] })
+  })
+  assert.deepEqual(await response.json(), { summary: 'Review the plan.', decisions: [], actions: ['Ada sends the plan Friday.'] })
+})
+
+test('returns a safe retryable failure and hides provider error details', async () => {
+  const failed = await handleRequest(textRequest(), env, async () => new Response('private provider diagnostics', { status: 500 }))
+  assert.equal(failed.status, 502)
+  assert.doesNotMatch(await failed.text(), /private provider diagnostics/)
+  const malformed = await handleRequest(textRequest(), env, async () => Response.json({ choices: [] }))
+  assert.equal(malformed.status, 502)
+})

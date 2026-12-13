@@ -52,11 +52,11 @@ export function IconTile({ name }: { name: IconName }) {
   return <View style={[styles.iconTile, { backgroundColor: colors.tint }]}><Glyph name={name} /></View>
 }
 
-export function Action({ title, icon, onPress }: { title: string; icon: IconName; onPress: () => void }) {
+export function Action({ title, icon, onPress, disabled = false }: { title: string; icon: IconName; onPress: () => void; disabled?: boolean }) {
   const { colors } = useStudioTheme()
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [
-      styles.action, { backgroundColor: colors.accent, opacity: pressed ? 0.8 : 1 },
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [
+      styles.action, { backgroundColor: colors.accent, opacity: disabled ? 0.5 : pressed ? 0.8 : 1 },
     ]}>
       <Ionicons accessible={false} name={icon} size={19} color={colors.onAccent} />
       <Text style={[styles.buttonText, { color: colors.onAccent }]}>{title}</Text>
