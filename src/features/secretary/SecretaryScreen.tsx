@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { type ComponentRef, useEffect, useRef, useState } from 'react'
 import type { ScrollView } from 'react-native'
 import { Action, Card, Label, Screen } from '../../ui/components'
 import { Field, ErrorText } from '../../ui/Fields'
@@ -13,12 +13,17 @@ export function SecretaryScreen() {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
   const [editing, setEditing] = useState<string | null>(null)
   const locked = useRef(false)
-  const scroll = useRef<ScrollView>(null)
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null)
   const open = data.tasks.filter(task => !task.done).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'))
   const done = data.tasks.filter(task => task.done)
-  const today = new Date().toLocaleDateString('sv-SE')
+  const today = new Date(now).toLocaleDateString('sv-SE')
 
   async function run(operation: () => Promise<void>) {
     if (!ready || locked.current) return
@@ -91,10 +96,10 @@ export function SecretaryScreen() {
     {open.map(task => <Card key={task.id}>
       <Label variant="heading">{task.title}</Label>
       <Label tone={task.due && task.due < today ? 'danger' : 'muted'}>{task.due ? 'Due ' + task.due : 'No deadline'} · {task.source}</Label>
-      {task.reminderAt && task.reminderAt > Date.now() ? <>
+      {task.reminderAt && task.reminderAt > now ? <>
         <Label tone="muted">Reminder · {new Date(task.reminderAt).toLocaleString()}</Label>
         <Action title="Cancel reminder" icon="notifications-off-outline" disabled={busy} onPress={() => void run(() => cancelReminder(task))} />
-      </> : !!reminderTime(task.due) && <>
+      </> : !!reminderTime(task.due, now) && <>
         <Action title="Remind me at 9 a.m." icon="notifications-outline" disabled={busy} onPress={() => void run(() => remind(task))} />
         <Action title="Clear any reminder" icon="notifications-off-outline" disabled={busy} onPress={() => void run(() => cancelReminder(task))} />
       </>}

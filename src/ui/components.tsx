@@ -1,4 +1,4 @@
-import type { ComponentProps, PropsWithChildren, Ref } from 'react'
+import type { ComponentProps, ComponentRef, PropsWithChildren, Ref } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -20,7 +20,7 @@ export function Label({ children, variant = 'body', tone = 'text' }: PropsWithCh
   )
 }
 
-export function Screen({ children, topInset = false, scrollRef }: PropsWithChildren<{ topInset?: boolean; scrollRef?: Ref<ScrollView> }>) {
+export function Screen({ children, topInset = false, scrollRef }: PropsWithChildren<{ topInset?: boolean; scrollRef?: Ref<ComponentRef<typeof ScrollView>> }>) {
   const { colors } = useStudioTheme()
   const insets = useSafeAreaInsets()
   return (

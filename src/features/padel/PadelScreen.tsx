@@ -1,6 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import type { StudioRoutes } from '../../app/routes'
-import { useRef, useState } from 'react'
+import { type ComponentRef, useRef, useState } from 'react'
 import { Alert, type ScrollView } from 'react-native'
 import { Action, Card, Label, Screen } from '../../ui/components'
 import { Choice, ErrorText, Field } from '../../ui/Fields'
@@ -20,7 +20,7 @@ export function PadelScreen({ navigation }: NativeStackScreenProps<StudioRoutes,
   const [editing, setEditing] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const locked = useRef(false)
-  const scroll = useRef<ScrollView>(null)
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null)
   const visible = filterMatches(data.matches, sideFilter, query)
   const stats = matchStats(visible)
 

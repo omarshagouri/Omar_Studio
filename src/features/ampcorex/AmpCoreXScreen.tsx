@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { type ComponentRef, useRef, useState } from 'react'
 import { Alert, type ScrollView } from 'react-native'
 import { Action, Card, Label, Screen } from '../../ui/components'
 import { Choice, ErrorText, Field } from '../../ui/Fields'
@@ -18,7 +18,7 @@ export function AmpCoreXScreen() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const locked = useRef(false)
-  const scroll = useRef<ScrollView>(null)
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null)
   const visible = filterProduction(data.production, formatFilter, query)
 
   function reset() {
