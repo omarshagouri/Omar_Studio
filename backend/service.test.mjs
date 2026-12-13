@@ -67,9 +67,8 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
       assert.equal(input.task, 'transcribe')
       return { text: 'Ada sender budsjettet på fredag.' }
     }
-    assert.equal(input.response_format.type, 'json_schema')
-    assert.deepEqual(input.response_format.json_schema.required, ['summary', 'decisions', 'actions'])
-    return { response: { summary: 'Ada sender budsjettet.', decisions: [], actions: ['Send budsjettet på fredag.'] } }
+    assert.match(input.messages[0].content, /summary .*decisions .*actions/)
+    return { response: '```json\n{"summary":"Ada sender budsjettet.","decisions":[],"actions":["Send budsjettet på fredag."]}\n```' }
   } } }
   const optIn = request => {
     request.headers.set('x-omar-ai-fallback', 'cloudflare')
