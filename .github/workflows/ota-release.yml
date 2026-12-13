@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: omar-ota-production
+  group: ${{ startsWith(github.ref_name, 'ota-ios-release-audit-') && 'omar-ota-audit' || 'omar-ota-production' }}
   cancel-in-progress: false
 
 jobs:
