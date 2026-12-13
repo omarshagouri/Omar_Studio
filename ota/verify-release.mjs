@@ -41,6 +41,11 @@ for (const asset of assets) {
   if (asset === update.launchAsset && /^ota-ios-release-test-001(?:-|$)/.test(process.env.GITHUB_REF_NAME ?? '')) {
     assert(bytes.includes('OTA Test 001'), 'The served bundle must contain the test label')
   }
+  if (asset === update.launchAsset && process.env.GITHUB_REF_NAME?.startsWith('ota-ios-release-studio-v030-')) {
+    for (const label of ['Write summary offline', 'Preview attachment', 'Cancel reminder', 'Save score correction', 'Save production changes']) {
+      assert(bytes.includes(label), `The served bundle is missing ${label}`)
+    }
+  }
 }
 
 const unrelatedRuntime = randomBytes(20).toString('hex')

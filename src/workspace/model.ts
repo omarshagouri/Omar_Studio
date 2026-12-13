@@ -1,7 +1,9 @@
-export type Task = { id: string; title: string; due: string; source: string; done: boolean }
+import type { Notes } from './api'
+
+export type Task = { id: string; title: string; due: string; source: string; done: boolean; reminderAt?: number }
 export type CaptureKind = 'meeting' | 'padel' | 'ampcorex' | 'task' | 'general'
 export type Attachment = { id: string; name: string; type: string }
-export type Capture = { id: string; text: string; kind: CaptureKind; at: number; attachment?: Attachment }
+export type Capture = { id: string; text: string; kind: CaptureKind; at: number; attachment?: Attachment; notes?: Notes }
 export type Match = { id: string; partner: string; opponents: string; side: 'left' | 'right'; us: number; them: number; at: number }
 export type ProductionStage = 'Idea' | 'Scored' | 'Scripted' | 'Recorded' | 'Visualized' | 'Ready' | 'Published' | 'Blocked'
 export const stages: ProductionStage[] = ['Idea', 'Scored', 'Scripted', 'Recorded', 'Visualized', 'Ready', 'Published', 'Blocked']
@@ -70,4 +72,25 @@ export function reminderTime(due: string, now = Date.now()) {
   const [year, month, day] = due.split('-').map(Number)
   const time = new Date(year, month - 1, day, 9).getTime()
   return time > now ? time : null
+}
+
+
+function containsTerms(text: string, query: string) {
+  const normalized = text.toLocaleLowerCase()
+  return query.trim().toLocaleLowerCase().split(/\s+/).every(term => normalized.includes(term))
+}
+
+export function filterCaptures(captures: Capture[], kind: 'all' | CaptureKind, query: string) {
+  return captures.filter(item => (kind === 'all' || item.kind === kind) &&
+    containsTerms([item.text, item.attachment?.name, item.notes?.summary].join(' '), query))
+}
+
+export function filterMatches(matches: Match[], side: 'all' | Match['side'], query: string) {
+  return matches.filter(match => (side === 'all' || match.side === side) &&
+    containsTerms(match.partner + ' ' + match.opponents, query))
+}
+
+export function filterProduction(items: ProductionItem[], format: 'all' | ProductionItem['format'], query: string) {
+  return items.filter(item => (format === 'all' || item.format === format) &&
+    containsTerms([item.title, item.stage, item.next].join(' '), query))
 }

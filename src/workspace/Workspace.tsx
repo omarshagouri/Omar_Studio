@@ -7,7 +7,7 @@ type Workspace = {
   data: WorkspaceData
   ready: boolean
   error: string
-  change: (update: (previous: WorkspaceData) => WorkspaceData) => Promise<void>
+  change: (update: (previous: WorkspaceData) => WorkspaceData) => Promise<boolean>
 }
 const Context = createContext<Workspace | null>(null)
 
@@ -32,15 +32,20 @@ export function WorkspaceProvider({ children }: PropsWithChildren) {
   }, [])
 
   async function change(update: (previous: WorkspaceData) => WorkspaceData) {
-    if (!ready) return
+    if (!ready) return false
     const next = update(current.current)
     current.current = next
     setData(next)
-    writes.current = writes.current.then(async () => {
-      await AsyncStorage.setItem(key, JSON.stringify(next))
+    const saved = writes.current.then(() => AsyncStorage.setItem(key, JSON.stringify(next)))
+    writes.current = saved.catch(() => {})
+    try {
+      await saved
       setError('')
-    }).catch(() => setError('Could not save the workspace. Keep the app open and try again.'))
-    await writes.current
+      return true
+    } catch {
+      setError('Could not save the workspace. Keep the app open and try again.')
+      return false
+    }
   }
   return <Context.Provider value={{ data, ready, error, change }}>{children}</Context.Provider>
 }

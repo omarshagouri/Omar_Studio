@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState, type PropsWithC
 import { AppState } from 'react-native'
 import { defaultBackend, normalizeBackendUrl, type Connection } from '../../workspace/api'
 import { device, type AudioStatus } from '../../workspace/native'
+import { makeId } from '../../workspace/model'
 import { mergeRecordings, type Meeting } from './model'
 
 const historyKey = 'omar-studio.meeting-history.v1'
@@ -12,6 +13,7 @@ const idle = { state: 'idle', elapsedMs: 0 } as const
 type Session = {
   history: Meeting[]; recording: Recording; busy: boolean; ready: boolean; error: string
   connection: Connection; connect: (connection: Connection | null) => Promise<void>
+  createNotes: (title: string) => Promise<string>
   start: (title: string) => Promise<void>; pause: () => Promise<void>
   resume: () => Promise<void>; stop: () => Promise<void>
   patch: (id: string, values: Partial<Meeting>) => Promise<void>
@@ -114,6 +116,15 @@ export function MeetingProvider({ children }: PropsWithChildren) {
       if (!device) throw new Error('Keychain is unavailable in this build.')
       await device.writeConnection(value ? JSON.stringify(value) : null)
       setConnection(value ?? emptyConnection)
+    },
+    createNotes: async title => {
+      if (!ready) throw new Error('Wait for meeting history to load.')
+      const id = makeId()
+      const meeting: Meeting = {
+        id, title: title.trim() || 'Meeting notes', startedAt: Date.now(), durationMs: 0, status: 'pending',
+      }
+      await persist(mergeRecordings(historyRef.current, [meeting]))
+      return id
     },
     start: title => perform(async () => {
       if (!ready || active.current) return

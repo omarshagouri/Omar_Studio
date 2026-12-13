@@ -38,6 +38,7 @@ jobs:
       CI: '1'
       OMAR_REQUIRE_OTA: '1'
       EXPO_NO_TELEMETRY: '1'
+      OMAR_FROZEN_RUNTIME: 93a65d7bc98fe0b1741473b273b422631cab7000
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -59,8 +60,9 @@ jobs:
           set -euo pipefail
           runtime="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"
           [[ "$runtime" =~ ^[a-f0-9]{40}$ ]]
-          if [[ "$GITHUB_REF_NAME" = ota-ios-release-test-001* ]]; then
-            test "$runtime" = 9d0bdf833efdb5564792d5ce1bf8874ac996128a
+          if [ "$runtime" != "$OMAR_FROZEN_RUNTIME" ]; then
+            echo '::error title=Frozen runtime mismatch::The candidate differs from the installed v0.3.0 native runtime.'
+            exit 1
           fi
           case "$GITHUB_REF_NAME" in
             ota-ios-release-*)

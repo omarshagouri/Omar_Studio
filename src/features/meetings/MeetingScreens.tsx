@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react'
-import { Share } from 'react-native'
+import { Alert, Share } from 'react-native'
 import type { NativeStackScreenProps } from '@react-navigation/native-stack'
 import type { StudioRoutes } from '../../app/routes'
 import { Action, Card, Label, NavigationRow, Screen } from '../../ui/components'
 import { ErrorText, Field } from '../../ui/Fields'
-import { analyze, transcribe } from '../../workspace/api'
+import { analyze, transcribe, type Notes } from '../../workspace/api'
 import { addFollowUps } from '../../workspace/model'
 import { useWorkspace } from '../../workspace/Workspace'
 import { device } from '../../workspace/native'
@@ -12,10 +12,11 @@ import { formatDuration, formatMeetingDate, formatNotes, searchMeetings, type Me
 import { useMeetingSession } from './session'
 
 export function MeetingsScreen({ navigation }: NativeStackScreenProps<StudioRoutes, 'Meetings'>) {
-  const { history, recording, start, pause, resume, stop, busy, ready, error } = useMeetingSession()
+  const { history, recording, start, pause, resume, stop, createNotes, busy, ready, error } = useMeetingSession()
   const [title, setTitle] = useState('')
   const [consent, setConsent] = useState(false)
   const [query, setQuery] = useState('')
+  const [creating, setCreating] = useState(false)
   const active = recording.state !== 'idle'
   const visible = searchMeetings(history, query)
 
@@ -38,6 +39,14 @@ export function MeetingsScreen({ navigation }: NativeStackScreenProps<StudioRout
         <Action title={consent ? 'Participants informed' : 'Confirm participants are informed'} icon="shield-checkmark-outline"
           onPress={() => setConsent(value => !value)} disabled={busy} />
         <Action title="Start recording" icon="mic" disabled={busy || !ready || !consent} onPress={() => void start(title)} />
+        <Action title="Add meeting notes" icon="document-text-outline" disabled={busy || creating || !ready} onPress={() => {
+          setCreating(true)
+          void createNotes(title).then(meetingId => {
+            setTitle('')
+            navigation.navigate('MeetingDetails', { meetingId })
+          }).catch(() => Alert.alert('Could not save the meeting', 'Keep the app open and try again.'))
+            .finally(() => setCreating(false))
+        }} />
       </>}
       <ErrorText message={error} />
     </Card>
@@ -52,107 +61,111 @@ export function MeetingsScreen({ navigation }: NativeStackScreenProps<StudioRout
 }
 
 const processing = new Set<string>()
+const blankNotes: Notes = { summary: '', decisions: [], actions: [] }
+const noteLines = (value: string) => value.split('\n').map(line => line.trim()).filter(Boolean)
 
 export function MeetingDetailsScreen({ route }: NativeStackScreenProps<StudioRoutes, 'MeetingDetails'>) {
   const { history, patch, connection } = useMeetingSession()
   const { change, ready: workspaceReady } = useWorkspace()
   const meeting = history.find(item => item.id === route.params.meetingId)
+  const id = route.params.meetingId
   const [progress, setProgress] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState<string | null>(null)
-  const busy = useRef(false)
+  const [transcriptDraft, setTranscriptDraft] = useState<string | null>(null)
+  const [draft, setDraft] = useState<{ summary: string; decisions: string; actions: string } | null>(null)
+  const locked = useRef(false)
   if (!meeting) return <Screen><Label>Meeting unavailable.</Label></Screen>
 
-  async function process(item: Meeting) {
-    if (processing.has(item.id) || busy.current) return
-    processing.add(item.id)
+  async function run(status: string, action: () => Promise<void>) {
+    if (processing.has(id) || locked.current) return
+    processing.add(id)
+    locked.current = true
+    setProgress(status)
     setMessage('')
     setError('')
-    try {
-      let transcript = item.transcript
-      if (!transcript) {
-        if (!item.audioUri) throw new Error('There is no audio to process.')
-        setProgress('Transcribing audio…')
-        transcript = await transcribe(connection, item.audioUri)
-        await patch(item.id, { transcript })
-      }
-      setProgress('Generating summary and action items…')
-      const notes = await analyze(connection, transcript, 'meeting')
-      await patch(item.id, { notes, status: 'processed' })
-      setMessage('Summary saved.')
-    } catch (reason) {
-      const detail = reason instanceof Error ? reason.message : 'Processing failed.'
-      setError(item.audioUri ? detail + ' Your recording is still on this iPhone.' : detail)
-    } finally {
-      processing.delete(item.id)
-      setProgress('')
-    }
+    try { await action() }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Request failed. Your saved meeting is still available.') }
+    finally { locked.current = false; processing.delete(id); setProgress('') }
   }
 
-  async function saveSummary(item: Meeting) {
-    if (busy.current || draft === null || !item.notes) return
-    busy.current = true
-    setError('')
-    try {
-      await patch(item.id, { notes: { ...item.notes, summary: draft.trim() } })
-      setDraft(null)
-      setMessage('Summary saved.')
-    } catch {
-      setError('Could not save the edit to local storage. Try again before closing.')
-    } finally {
-      busy.current = false
+  async function process(item: Meeting) {
+    let transcript = item.transcript
+    if (!transcript?.trim()) {
+      if (!item.audioUri) throw new Error('Add a transcript or record a meeting first.')
+      setProgress('Transcribing audio…')
+      transcript = await transcribe(connection, item.audioUri)
+      await patch(item.id, { transcript })
     }
+    setProgress('Generating summary and action items…')
+    const notes = await analyze(connection, transcript, 'meeting')
+    await patch(item.id, { notes, status: 'processed' })
+    setMessage('Summary saved.')
   }
 
-  async function shareSummary(item: Meeting, copy: boolean) {
-    if (!item.notes) return
-    setError('')
-    const text = formatNotes(item.notes)
-    try {
-      if (copy) {
-        if (!device) throw new Error('Clipboard unavailable.')
-        await device.copyText(text)
-        setMessage('Copied on this iPhone.')
-      } else {
-        await Share.share({ message: text, title: item.title })
-      }
-    } catch {
-      setError(copy ? 'Could not copy the summary.' : 'Could not share the summary.')
-    }
+  function editNotes(notes: Notes) {
+    setDraft({ summary: notes.summary, decisions: notes.decisions.join('\n'), actions: notes.actions.join('\n') })
   }
 
+  const notes = meeting.notes
+  const busy = !!progress
   return <Screen>
     <Label variant="title">{meeting.title}</Label>
     <Label tone="muted">{formatMeetingDate(meeting.startedAt)} · {formatDuration(meeting.durationMs)}</Label>
     <Card>
       <Label variant="heading">Transcript</Label>
-      <Label>{meeting.transcript || (meeting.audioUri ? 'Recording saved on this iPhone.' : 'This earlier meeting has no recording.')}</Label>
-      {(meeting.audioUri || meeting.transcript) && !meeting.notes && <>
-        <Label variant="caption" tone="muted">Processing sends {meeting.transcript ? 'the transcript' : 'audio and transcript'} to your private backend and OpenAI.</Label>
-        <Action title={meeting.transcript ? 'Generate summary' : 'Transcribe and summarize'} icon="sparkles-outline"
-          disabled={!!progress} onPress={() => void process(meeting)} />
+      {transcriptDraft !== null ? <>
+        <Field label="Transcript or meeting notes" value={transcriptDraft} onChange={setTranscriptDraft} multiline editable={!busy} />
+        <Action title="Save transcript" icon="checkmark-outline" disabled={busy} onPress={() => void run('Saving…', async () => {
+          await patch(id, { transcript: transcriptDraft.trim() })
+          setTranscriptDraft(null)
+          setMessage('Transcript saved.')
+        })} />
+        <Action title="Cancel transcript edit" icon="close-outline" disabled={busy} onPress={() => setTranscriptDraft(null)} />
+      </> : <>
+        <Label>{meeting.transcript || (meeting.audioUri ? 'Recording saved on this iPhone.' : 'Add notes or paste a transcript.')}</Label>
+        <Action title={meeting.transcript ? 'Edit transcript' : 'Add transcript'} icon="create-outline" disabled={busy}
+          onPress={() => setTranscriptDraft(meeting.transcript ?? '')} />
+        {(meeting.audioUri || meeting.transcript) && !notes && <>
+          <Label variant="caption" tone="muted">AI processing sends the selected content to your private backend.</Label>
+          <Action title={meeting.transcript ? 'Generate AI summary' : 'Transcribe and summarize'} icon="sparkles-outline"
+            disabled={busy || draft !== null} onPress={() => void run('Preparing…', () => process(meeting))} />
+        </>}
       </>}
     </Card>
-    {meeting.notes && <Card>
+    <Card>
       <Label variant="heading">Summary</Label>
-      {draft === null ? <Label>{meeting.notes.summary}</Label> : <Field label="Edit summary" value={draft} onChange={setDraft} multiline />}
-      <Label variant="heading">Decisions</Label>
-      {meeting.notes.decisions.length ? meeting.notes.decisions.map((item, index) => <Label key={index}>{item}</Label>) : <Label tone="muted">None identified.</Label>}
-      <Label variant="heading">Action items</Label>
-      {meeting.notes.actions.length ? meeting.notes.actions.map((item, index) => <Label key={index}>{item}</Label>) : <Label tone="muted">None identified.</Label>}
-      {draft === null ? <>
-        <Action title="Edit summary" icon="create-outline" onPress={() => setDraft(meeting.notes?.summary ?? '')} />
-        <Action title="Copy notes" icon="copy-outline" onPress={() => void shareSummary(meeting, true)} />
-        <Action title="Share notes" icon="share-outline" onPress={() => void shareSummary(meeting, false)} />
-        {!!meeting.notes.actions.length && <Action title="Send actions to Secretary" icon="checkmark-outline" disabled={!workspaceReady}
-          onPress={() => void change(data => addFollowUps(data, 'Meeting ' + meeting.id, meeting.notes?.actions ?? []))} />}
+      {draft ? <>
+        <Field label="Meeting summary" value={draft.summary} onChange={summary => setDraft({ ...draft, summary })} multiline editable={!busy} />
+        <Field label="Decisions, one per line" value={draft.decisions} onChange={decisions => setDraft({ ...draft, decisions })} multiline editable={!busy} />
+        <Field label="Action items, one per line" value={draft.actions} onChange={actions => setDraft({ ...draft, actions })} multiline editable={!busy} />
+        <Action title="Save summary" icon="checkmark-outline" disabled={busy} onPress={() => void run('Saving…', async () => {
+          await patch(id, { notes: { summary: draft.summary.trim(), decisions: noteLines(draft.decisions), actions: noteLines(draft.actions) }, status: 'processed' })
+          setDraft(null)
+          setMessage('Summary saved.')
+        })} />
+        <Action title="Cancel summary edit" icon="close-outline" disabled={busy} onPress={() => setDraft(null)} />
       </> : <>
-        <Action title="Save summary" icon="checkmark-outline" onPress={() => void saveSummary(meeting)} />
-        <Action title="Cancel edit" icon="close-outline" onPress={() => setDraft(null)} />
+        {notes && <Label>{formatNotes(notes)}</Label>}
+        <Action title={notes ? 'Edit summary' : 'Write summary offline'} icon="create-outline" disabled={busy} onPress={() => editNotes(notes ?? blankNotes)} />
+        {notes && <>
+          <Action title="Copy notes" icon="copy-outline" disabled={busy} onPress={() => void run('Copying…', async () => {
+            if (!device) throw new Error('Clipboard unavailable.')
+            await device.copyText(formatNotes(notes))
+            setMessage('Copied on this iPhone.')
+          })} />
+          <Action title="Share notes" icon="share-outline" disabled={busy} onPress={() => void run('Sharing…', async () => {
+            await Share.share({ message: formatNotes(notes), title: meeting.title })
+          })} />
+          {!!notes.actions.length && <Action title="Send actions to Secretary" icon="checkmark-outline" disabled={busy || !workspaceReady}
+            onPress={() => void run('Saving actions…', async () => {
+              if (!await change(data => addFollowUps(data, 'Meeting ' + id, notes.actions))) throw new Error('Could not save the actions.')
+              setMessage('Actions saved in Secretary.')
+            })} />}
+        </>}
       </>}
-    </Card>}
+    </Card>
     <ErrorText message={error} />
-    <Label tone="muted">{progress || message}</Label>
+    {(progress || message) ? <Label tone="muted">{progress || message}</Label> : null}
   </Screen>
 }
