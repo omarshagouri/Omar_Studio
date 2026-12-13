@@ -1,9 +1,14 @@
+import type { Notes } from '../../workspace/api'
+
 export type Meeting = {
   id: string
   title: string
   startedAt: number
   durationMs: number
   status: 'pending' | 'processed'
+  audioUri?: string
+  transcript?: string
+  notes?: Notes
 }
 
 export type MeetingState = { startedAt: number | null; history: Meeting[] }
@@ -42,4 +47,24 @@ export const meetingStatus: Record<Meeting['status'], string> = {
 
 export function formatMeetingDate(timestamp: number): string {
   return new Date(timestamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+
+export function mergeRecordings(saved: Meeting[], recovered: Meeting[]) {
+  const byId = new Map(recovered.map(meeting => [meeting.id, meeting]))
+  for (const meeting of saved) byId.set(meeting.id, meeting)
+  return [...byId.values()].sort((a, b) => b.startedAt - a.startedAt)
+}
+
+export function searchMeetings(meetings: Meeting[], query: string) {
+  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  return meetings.filter(meeting => {
+    const text = [meeting.title, meeting.transcript, meeting.notes?.summary].join(' ').toLocaleLowerCase()
+    return terms.every(term => text.includes(term))
+  })
+}
+
+export function formatNotes(notes: Notes) {
+  return [notes.summary, 'Decisions', ...notes.decisions.map(item => '• ' + item),
+    'Action items', ...notes.actions.map(item => '• ' + item)].join('\n')
 }

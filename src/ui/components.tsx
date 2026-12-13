@@ -1,4 +1,4 @@
-import type { ComponentProps, PropsWithChildren } from 'react'
+import type { ComponentProps, ComponentRef, PropsWithChildren, Ref } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Ionicons from '@expo/vector-icons/Ionicons'
@@ -20,11 +20,12 @@ export function Label({ children, variant = 'body', tone = 'text' }: PropsWithCh
   )
 }
 
-export function Screen({ children, topInset = false }: PropsWithChildren<{ topInset?: boolean }>) {
+export function Screen({ children, topInset = false, scrollRef }: PropsWithChildren<{ topInset?: boolean; scrollRef?: Ref<ComponentRef<typeof ScrollView>> }>) {
   const { colors } = useStudioTheme()
   const insets = useSafeAreaInsets()
   return (
     <ScrollView
+      ref={scrollRef}
       contentInsetAdjustmentBehavior={topInset ? "never" : "automatic"}
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={[styles.screen, topInset && {
@@ -52,11 +53,11 @@ export function IconTile({ name }: { name: IconName }) {
   return <View style={[styles.iconTile, { backgroundColor: colors.tint }]}><Glyph name={name} /></View>
 }
 
-export function Action({ title, icon, onPress }: { title: string; icon: IconName; onPress: () => void }) {
+export function Action({ title, icon, onPress, disabled = false }: { title: string; icon: IconName; onPress: () => void; disabled?: boolean }) {
   const { colors } = useStudioTheme()
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [
-      styles.action, { backgroundColor: colors.accent, opacity: pressed ? 0.8 : 1 },
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [
+      styles.action, { backgroundColor: colors.accent, opacity: disabled ? 0.5 : pressed ? 0.8 : 1 },
     ]}>
       <Ionicons accessible={false} name={icon} size={19} color={colors.onAccent} />
       <Text style={[styles.buttonText, { color: colors.onAccent }]}>{title}</Text>

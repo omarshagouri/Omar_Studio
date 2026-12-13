@@ -1,0 +1,61 @@
+import { fetch } from 'expo/fetch'
+import { File } from 'expo-file-system'
+
+export type Connection = { url: string; token: string }
+export type Notes = { summary: string; decisions: string[]; actions: string[] }
+export type AnalysisKind = 'meeting' | 'task' | 'general'
+export const defaultBackend = 'https://ampcorex-omar-api.pages.dev'
+export const maximumAudioBytes = 16 * 1024 * 1024
+
+export function normalizeBackendUrl(input: string) {
+  try {
+    const url = new URL(input.trim())
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/') {
+      return url.origin
+    }
+  } catch { /* invalid endpoint */ }
+  return null
+}
+
+async function request(connection: Connection, path: string, body: string | File, contentType: string): Promise<unknown> {
+  const base = normalizeBackendUrl(connection.url)
+  if (!base || !connection.token) throw new Error('Connect your private backend in Settings first.')
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 110_000)
+  try {
+    const response = await fetch(base + path, {
+      method: 'POST', signal: controller.signal, redirect: 'error', credentials: 'omit',
+      headers: { Authorization: 'Bearer ' + connection.token, 'Content-Type': contentType },
+      body,
+    })
+    const value = await response.json().catch(() => null) as { error?: unknown } | null
+    if (!response.ok) {
+      if (response.status === 401) throw new Error('Backend access was denied. Check your token in Settings.')
+      throw new Error(typeof value?.error === 'string' && value.error.length < 240 ? value.error : 'The backend could not process this request.')
+    }
+    return value
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('Processing timed out. You can retry from this meeting.')
+    throw error
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+export async function transcribe(connection: Connection, uri: string): Promise<string> {
+  const file = new File(uri)
+  if (!file.exists || file.size === 0) throw new Error('Local recording could not be located.')
+  if (file.size > maximumAudioBytes) throw new Error('This recording exceeds the 16 MB upload limit.')
+  const value = await request(connection, '/v1/transcribe', file, 'audio/mp4') as { text?: unknown } | null
+  if (typeof value?.text !== 'string' || !value.text.trim()) throw new Error('No transcript was returned.')
+  return value.text
+}
+
+export async function analyze(connection: Connection, text: string, kind: AnalysisKind): Promise<Notes> {
+  const value = await request(connection, '/v1/analyze', JSON.stringify({ kind, text }), 'application/json') as Partial<Notes> | null
+  if (!value || typeof value.summary !== 'string' || !Array.isArray(value.decisions) || !Array.isArray(value.actions) ||
+      !value.decisions.every(item => typeof item === 'string') || !value.actions.every(item => typeof item === 'string')) {
+    throw new Error('The backend returned invalid meeting notes.')
+  }
+  return { summary: value.summary, decisions: value.decisions, actions: value.actions }
+}

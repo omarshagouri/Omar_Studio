@@ -1,10 +1,13 @@
 node_modules/
 .expo/
 dist/
-ios/
-android/
+/ios/
+/android/
 .env*
 *.ipa
 *.p12
 *.mobileprovision
 *.tsbuildinfo
+
+.wrangler/
+private-key.pem

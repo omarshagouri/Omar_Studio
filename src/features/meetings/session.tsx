@@ -1,26 +1,163 @@
-import { createContext, useContext, useReducer, useRef, type PropsWithChildren } from 'react'
-import { initialMeetingState, meetingReducer, type MeetingState } from './model'
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
+import { AppState } from 'react-native'
+import { defaultBackend, normalizeBackendUrl, type Connection } from '../../workspace/api'
+import { device, type AudioStatus } from '../../workspace/native'
+import { makeId } from '../../workspace/model'
+import { mergeRecordings, type Meeting } from './model'
 
-type MeetingSession = MeetingState & { start: () => void; stop: () => void }
-const MeetingContext = createContext<MeetingSession | null>(null)
+const historyKey = 'omar-studio.meeting-history.v1'
+const emptyConnection = { url: defaultBackend, token: '' }
+type Recording = AudioStatus | { state: 'idle'; elapsedMs: 0 }
+const idle = { state: 'idle', elapsedMs: 0 } as const
+type Session = {
+  history: Meeting[]; recording: Recording; busy: boolean; ready: boolean; error: string
+  connection: Connection; connect: (connection: Connection | null) => Promise<void>
+  createNotes: (title: string) => Promise<string>
+  start: (title: string) => Promise<void>; pause: () => Promise<void>
+  resume: () => Promise<void>; stop: () => Promise<void>
+  patch: (id: string, values: Partial<Meeting>) => Promise<void>
+}
+const Context = createContext<Session | null>(null)
 
 export function MeetingProvider({ children }: PropsWithChildren) {
-  const [state, dispatch] = useReducer(meetingReducer, initialMeetingState)
-  const nextId = useRef(0)
+  const historyRef = useRef<Meeting[]>([])
+  const writes = useRef(Promise.resolve())
+  const locked = useRef(false)
+  const active = useRef(false)
+  const [history, setHistory] = useState<Meeting[]>([])
+  const [recording, setRecording] = useState<Recording>(idle)
+  const [busy, setBusy] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+  const [connection, setConnection] = useState<Connection>(emptyConnection)
 
-  return (
-    <MeetingContext.Provider value={{
-      ...state,
-      start: () => dispatch({ type: 'start', at: Date.now() }),
-      stop: () => dispatch({ type: 'stop', at: Date.now(), id: String(nextId.current++) }),
-    }}>
-      {children}
-    </MeetingContext.Provider>
-  )
+  async function persist(next: Meeting[]) {
+    historyRef.current = next
+    setHistory(next)
+    const write = writes.current.then(async () => {
+      await AsyncStorage.setItem(historyKey, JSON.stringify(next))
+      await device?.acknowledgeRecordings(next.filter(m => m.audioUri).map(m => m.id))
+    })
+    writes.current = write.catch(() => {})
+    await write
+  }
+
+  useEffect(() => {
+    let mounted = true
+    async function restore() {
+      try {
+        const stored = await AsyncStorage.getItem(historyKey)
+        const saved: Meeting[] = stored ? JSON.parse(stored) : []
+        if (!Array.isArray(saved)) throw new Error('Invalid meeting history.')
+        const recovered = await device?.recoverRecordings() ?? []
+        if (!mounted) return
+        const merged = mergeRecordings(saved, recovered)
+        historyRef.current = merged
+        setHistory(merged)
+        setReady(true)
+        if (recovered.length) await persist(merged)
+      } catch {
+        if (mounted) setError('Could not load or save local history. Existing recordings are still on this device.')
+      }
+      try {
+        const stored = await device?.readConnection()
+        if (stored && mounted) {
+          const value = JSON.parse(stored) as Partial<Connection>
+          const url = typeof value.url === 'string' && normalizeBackendUrl(value.url)
+          if (url && typeof value.token === 'string' && /^[!-~]{32,256}$/.test(value.token)) {
+            setConnection({ url, token: value.token })
+          }
+        }
+      } catch {
+        if (mounted) setError('The backend connection could not be restored from Keychain.')
+      }
+    }
+    void restore()
+    return () => { mounted = false }
+  }, [])
+
+  const sessionOpen = recording.state !== 'idle'
+  useEffect(() => {
+    const recorder = device
+    if (!sessionOpen || !recorder) return
+    let closed = false
+    async function refresh() {
+      if (closed || !active.current || locked.current) return
+      try {
+        const status = await recorder?.status()
+        if (status && !closed && active.current && !locked.current) {
+          setRecording(previous => ({ ...status, elapsedMs: Math.max(previous.elapsedMs, status.elapsedMs) }))
+        }
+      } catch {
+        if (!closed) setError('Microphone status unavailable. Stop to save the recording.')
+      }
+    }
+    const timer = setInterval(() => void refresh(), 500)
+    const listener = AppState.addEventListener('change', state => {
+      if (state === 'active') void refresh()
+    })
+    return () => { closed = true; clearInterval(timer); listener.remove() }
+  }, [sessionOpen])
+
+  async function perform(operation: () => Promise<void>) {
+    if (locked.current) return
+    locked.current = true
+    setBusy(true)
+    setError('')
+    try { await operation() }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Recording operation failed.') }
+    finally { locked.current = false; setBusy(false) }
+  }
+
+  return <Context.Provider value={{
+    history, recording, busy, ready, error, connection,
+    connect: async value => {
+      if (!device) throw new Error('Keychain is unavailable in this build.')
+      await device.writeConnection(value ? JSON.stringify(value) : null)
+      setConnection(value ?? emptyConnection)
+    },
+    createNotes: async title => {
+      if (!ready) throw new Error('Wait for meeting history to load.')
+      const id = makeId()
+      const meeting: Meeting = {
+        id, title: title.trim() || 'Meeting notes', startedAt: Date.now(), durationMs: 0, status: 'pending',
+      }
+      await persist(mergeRecordings(historyRef.current, [meeting]))
+      return id
+    },
+    start: title => perform(async () => {
+      if (!ready || active.current) return
+      if (!device) throw new Error('Install the Meeting Assistant IPA to use the microphone.')
+      if (!await device.permission()) throw new Error('Enable microphone access for Omar Studio in iPhone Settings.')
+      await device.start(title.trim() || 'Meeting ' + new Date().toLocaleDateString())
+      active.current = true
+      setRecording({ state: 'recording', elapsedMs: 0 })
+    }),
+    pause: () => perform(async () => {
+      if (!active.current || !device || recording.state !== 'recording') return
+      await device.pause()
+      setRecording(await device.status())
+    }),
+    resume: () => perform(async () => {
+      if (!active.current || !device || recording.state !== 'paused') return
+      await device.resume()
+      setRecording(await device.status())
+    }),
+    stop: () => perform(async () => {
+      if (!active.current || !device) return
+      let meeting
+      try { meeting = await device.stop() }
+      finally { active.current = false; setRecording(idle) }
+      try { await persist(mergeRecordings(historyRef.current, [meeting])) }
+      catch { throw new Error('The recording is on this device. Reopen the app to recover it if history cannot be saved.') }
+    }),
+    patch: (id, values) => persist(historyRef.current.map(meeting => meeting.id === id ? { ...meeting, ...values } : meeting)),
+  }}>{children}</Context.Provider>
 }
 
 export function useMeetingSession() {
-  const session = useContext(MeetingContext)
-  if (!session) throw new Error('MeetingProvider is required')
+  const session = useContext(Context)
+  if (!session) throw new Error('MeetingProvider required')
   return session
 }
