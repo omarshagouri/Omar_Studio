@@ -20,6 +20,21 @@ test('health and authenticated routes fail closed without a token', async () => 
   assert.equal((await handleRequest(textRequest(), { STUDIO_ACCESS_TOKEN: token }, assert.fail)).status, 503)
 })
 
+test('the meeting email recipient is only returned to authenticated callers', async () => {
+  const recipient = 'meeting-owner@example.com'
+  const configured = { STUDIO_ACCESS_TOKEN: token, MEETING_SUMMARY_RECIPIENT: recipient }
+  const url = base + '/v1/meeting-email-recipient'
+  const denied = await handleRequest(new Request(url), configured, assert.fail)
+  assert.equal(denied.status, 401)
+  const health = await handleRequest(new Request(base + '/health'), configured)
+  assert.deepEqual(await health.json(), { ok: true, meetingEmail: true })
+  const authorized = new Request(url, { headers: { authorization: 'Bearer ' + token } })
+  const response = await handleRequest(authorized, configured, assert.fail)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { recipient })
+  assert.equal((await handleRequest(authorized, { STUDIO_ACCESS_TOKEN: token }, assert.fail)).status, 503)
+})
+
 test('validates audio and sends it to the transcription endpoint without redirects', async () => {
   assert.equal((await handleRequest(endpoint('/v1/transcribe', 'not audio', 'audio/mp4'), env, assert.fail)).status, 400)
   const response = await handleRequest(endpoint('/v1/transcribe', recorderFile, 'audio/mp4'), env, async (url, options) => {

@@ -38,18 +38,18 @@ function wrangler(args, input, cwd) {
   })
 }
 
-async function waitForBinding(origin) {
+async function waitForBinding(origin, requireMeetingEmail = false) {
   for (let attempt = 0; attempt < 12; attempt++) {
     try {
       const health = await fetch(origin + '/health', { redirect: 'error', signal: AbortSignal.timeout(8000) })
       if (health.ok) {
         const value = await health.json()
-        if (value.ok === true && value.meetingFallback === 'cloudflare') return
+        if (value.ok === true && value.meetingFallback === 'cloudflare' && (!requireMeetingEmail || value.meetingEmail === true)) return
       }
     } catch { /* allow the deployment to propagate */ }
     await setTimeout(4000)
   }
-  throw new Error('The Meeting Assistant health endpoint did not advertise its Cloudflare AI binding.')
+  throw new Error('The Meeting Assistant health endpoint did not advertise the required production features.')
 }
 
 let settings = await pages('')
@@ -75,9 +75,12 @@ wrangler(['deploy', 'public', '--project-name', project, '--branch', 'production
 const target = settings.subdomain
 assert.match(target, /^[a-z0-9-]+\.pages\.dev$/)
 const origin = 'https://' + target
-await waitForBinding(origin)
+await waitForBinding(origin, preserveSettings)
 const unauthorized = await fetch(origin + '/v1/analyze', { method: 'POST', redirect: 'error' })
 assert.equal(unauthorized.status, 401, 'The deployed API must reject unauthenticated analysis.')
+const privateEmail = await fetch(origin + '/v1/meeting-email-recipient', { redirect: 'error', signal: AbortSignal.timeout(8000) })
+assert.equal(privateEmail.status, 401, 'The deployed API must keep the recipient private.')
+if (preserveSettings) console.log('::notice title=Meeting email verified::The production backend can resolve the configured recipient and denies unauthenticated requests.')
 const status = domains.find(item => item.name === domain)?.status
 console.log(`::notice title=Meeting API deployed::${origin}; Namecheap CNAME omar-api → ${target}; custom domain ${status}.`)
 const smokeToken = accessToken || randomBytes(32).toString('hex')
@@ -127,7 +130,7 @@ let smokeOrigin = origin
       stage = 'isolated test deployment'
       // Test the same deployed Pages code and binding without sending the existing iPhone token to CI.
       const name = `omar-meeting-smoke-${randomBytes(6).toString('hex')}`
-      await Promise.all(['public', 'functions', 'service.mjs'].map(path => cp(path, join(directory, path), { recursive: true })))
+      await Promise.all(['public', 'functions', 'service.mjs', 'meeting-email.json'].map(path => cp(path, join(directory, path), { recursive: true })))
       const config = (await readFile('wrangler.toml', 'utf8')).replace(/^name = .*$/m, `name = ${JSON.stringify(name)}`)
       await writeFile(join(directory, 'wrangler.toml'), `${config}\n[vars]\nSTUDIO_ACCESS_TOKEN = ${JSON.stringify(smokeToken)}\n`, { mode: 0o600 })
       wrangler(['project', 'create', name, '--production-branch', 'production'], undefined, directory)

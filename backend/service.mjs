@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
-import { timingSafeEqual } from 'node:crypto'
+import { createDecipheriv, hkdfSync, timingSafeEqual } from 'node:crypto'
+import meetingEmail from './meeting-email.json' with { type: 'json' }
 
 const audioLimit = 16 * 1024 * 1024
 const textLimit = 512 * 1024
@@ -22,6 +23,21 @@ function isAuthorized(request, token) {
   const actual = Buffer.from(request.headers.get('authorization') ?? '')
   const expected = Buffer.from('Bearer ' + token)
   return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+function meetingEmailRecipient(env) {
+  const valid = value => typeof value === 'string' && /^[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]{2,}$/i.test(value)
+  if (valid(env.MEETING_SUMMARY_RECIPIENT)) return env.MEETING_SUMMARY_RECIPIENT
+  if (!env.STUDIO_ACCESS_TOKEN) return null
+  // Keep the address out of the public repository and update bundle. Only the matching backend token can open it.
+  try {
+    const sealed = Buffer.from(meetingEmail.sealedRecipient, 'base64url')
+    const key = new Uint8Array(hkdfSync('sha256', env.STUDIO_ACCESS_TOKEN, '', 'omar-studio-meeting-email-v1', 32))
+    const decipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12))
+    decipher.setAuthTag(sealed.subarray(12, 28))
+    const recipient = Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString('utf8')
+    return valid(recipient) ? recipient : null
+  } catch { return null }
 }
 
 async function readBody(request, maximum) {
@@ -144,8 +160,13 @@ async function analyze(request, env, fetchProvider, binding) {
 
 export async function handleRequest(request, env, fetchProvider = fetch) {
   const { pathname } = new URL(request.url)
-  if (request.method === 'GET' && pathname === '/health') return json({ ok: true, ...(env.AI && { meetingFallback: 'cloudflare' }) })
+  if (request.method === 'GET' && pathname === '/health') return json({ ok: true, ...(env.AI && { meetingFallback: 'cloudflare' }),
+    ...(meetingEmailRecipient(env) && { meetingEmail: true }) })
   if (!isAuthorized(request, env.STUDIO_ACCESS_TOKEN)) return json({ error: 'Unauthorized' }, 401)
+  if (request.method === 'GET' && pathname === '/v1/meeting-email-recipient') {
+    const recipient = meetingEmailRecipient(env)
+    return recipient ? json({ recipient }) : json({ error: 'The meeting email address is not configured on this backend.' }, 503)
+  }
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
   if (pathname !== '/v1/transcribe' && pathname !== '/v1/analyze') return json({ error: 'Not found' }, 404)
   const binding = request.headers.get('x-omar-ai-fallback') === 'cloudflare' ? env.AI : undefined
