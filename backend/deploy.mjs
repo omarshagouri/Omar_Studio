@@ -66,24 +66,42 @@ let alive = false
 for (let attempt = 0; attempt < 12; attempt++) {
   try {
     const health = await fetch(origin + '/health', { redirect: 'error', signal: AbortSignal.timeout(8000) })
-    if (health.ok && (await health.json()).ok === true) { alive = true; break }
+    if (health.ok) {
+      const value = await health.json()
+      if (value.ok === true && value.meetingFallback === 'cloudflare') { alive = true; break }
+    }
   } catch { /* allow the new deployment to propagate */ }
   await setTimeout(4000)
 }
-assert(alive, 'The Meeting Assistant health endpoint did not become ready.')
+assert(alive, 'The Meeting Assistant health endpoint did not advertise its Cloudflare AI binding.')
 const unauthorized = await fetch(origin + '/v1/analyze', { method: 'POST', redirect: 'error' })
 assert.equal(unauthorized.status, 401, 'The deployed API must reject unauthenticated analysis.')
 const status = domains.find(item => item.name === domain)?.status
 console.log(`::notice title=Meeting API deployed::${origin}; Namecheap CNAME omar-api → ${target}; custom domain ${status}.`)
 const smokeToken = accessToken || randomBytes(32).toString('hex')
+let aiRestStatus
+const workersAI = {
+  async run(model, input) {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${model}`
+    const response = await fetch(url, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(100_000),
+      headers: { Authorization: 'Bearer ' + apiToken, 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    })
+    aiRestStatus = response.status
+    if (!response.ok) throw new Error('Workers AI inference failed.')
+    const value = await response.json()
+    if (value.success !== true) throw new Error('Workers AI inference failed.')
+    return value.result
+  },
+}
 async function smokeRequest(path, type, body) {
   const request = new Request(origin + path, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(178_000),
-    headers: { 'Content-Type': type, Authorization: 'Bearer ' + smokeToken }, body,
+    headers: { 'Content-Type': type, Authorization: 'Bearer ' + smokeToken, 'X-Omar-AI-Fallback': 'cloudflare' }, body,
   })
   // The original Keychain token can stay out of CI. In that case test the same API handler in-process against live OpenAI.
   const response = accessToken ? await fetch(request) : await handleRequest(request, {
-    STUDIO_ACCESS_TOKEN: smokeToken, OPENAI_API_KEY: openAIKey,
+    STUDIO_ACCESS_TOKEN: smokeToken, OPENAI_API_KEY: openAIKey, AI: workersAI,
   })
   return { status: response.status, value: await response.json().catch(() => null) }
 }
@@ -92,13 +110,15 @@ function requireSmokeSuccess(result, operation) {
   if (result.status === 200) return
   const providerError = result.value?.error
   const knownErrors = ['OpenAI is rate limited. Try again later.', 'OpenAI rejected the backend credentials.',
-    'OpenAI could not process the request.', 'OpenAI timed out. Try again from the saved meeting.', 'No speech was transcribed.']
+    'OpenAI could not process the request.', 'OpenAI timed out. Try again from the saved meeting.', 'No speech was transcribed.',
+    'AI processing is unavailable right now. Your meeting is saved and you can retry.']
   throw new Error(`${operation} returned HTTP ${result.status}.${knownErrors.includes(providerError) ? ' ' + providerError : ''}`)
 }
 
-if (openAIKey) {
+{
   const directory = await mkdtemp(join(tmpdir(), 'omar-meeting-smoke-'))
   let stage = 'speech fixture setup'
+  let usedBackup = false
   try {
     for (const fixture of [
       { name: 'English', voice: 'en-us', text: 'This is a meeting about the budget. Ada will send the budget on Friday.', match: /budget/i },
@@ -113,29 +133,25 @@ if (openAIKey) {
       stage = `${fixture.name} transcription`
       const transcript = await smokeRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
       requireSmokeSuccess(transcript, stage)
+      if (transcript.value?.provider === 'cloudflare') usedBackup = true
       assert(typeof transcript.value?.text === 'string' && fixture.match.test(transcript.value.text), `${fixture.name} speech was not transcribed as expected`)
       stage = `${fixture.name} summary`
       const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
       requireSmokeSuccess(summary, stage)
+      if (summary.value?.provider === 'cloudflare') usedBackup = true
       assert(typeof summary.value?.summary === 'string' && summary.value.summary.trim() &&
         Array.isArray(summary.value.decisions) && Array.isArray(summary.value.actions), `${fixture.name} summary has an invalid structure`)
     }
-    const mode = accessToken ? 'via the production URL' : 'with the deployed API handler and live OpenAI from CI'
-    console.log(`::notice title=OpenAI verified::English and Norwegian synthetic audio were transcribed and summarized ${mode}.`)
+    const mode = accessToken ? 'via the production URL' : 'with the API handler and live inference from CI'
+    const providers = usedBackup ? ' Cloudflare AI handled at least one request.' : ' OpenAI handled all requests.'
+    console.log(`::notice title=Meeting AI verified::English and Norwegian synthetic audio were transcribed and summarized ${mode}.${providers}`)
   } catch (error) {
     const detail = stage.endsWith('transcription') || stage.endsWith('summary')
       ? error.message
       : (error.code === 'ENOENT' ? 'Required command is missing from the runner.' : `Command failed with exit status ${error.status ?? 'unknown'}.`)
-    console.log(`::error title=OpenAI smoke test failed::${stage}. ${detail}`)
+    console.log(`::error title=Meeting AI smoke test failed::${stage}. ${detail}${aiRestStatus ? ' Workers AI REST HTTP ' + aiRestStatus + '.' : ''}`)
     process.exitCode = 1
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
-} else if (accessToken) {
-  const test = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: 'Synthetic test. Ada will send the agenda Friday.' }))
-  assert(test.status === 200 || (test.status === 503 && test.value?.error === 'OpenAI is not configured on the backend.'),
-    `Authenticated backend health check returned HTTP ${test.status}`)
-  console.log('::warning title=Live AI smoke test pending::The existing access token works. Supply OMAR_API_OPENAI_API_KEY to run both speech tests.')
-} else {
-  console.log('::warning title=Live AI smoke test pending::Configure OMAR_API_OPENAI_API_KEY and rerun this workflow.')
 }

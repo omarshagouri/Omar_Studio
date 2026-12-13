@@ -56,3 +56,29 @@ test('returns a safe retryable failure and hides provider error details', async 
   const malformed = await handleRequest(textRequest(), env, async () => Response.json({ choices: [] }))
   assert.equal(malformed.status, 502)
 })
+
+test('an authenticated meeting can fall back to Cloudflare without advancing on silence or exposing upstream details', async () => {
+  const seen = []
+  const aiEnv = { ...env, AI: { run: async (model, input) => {
+    seen.push(model)
+    if (model.includes('whisper')) {
+      assert.deepEqual(new Uint8Array(Buffer.from(input.audio, 'base64')), recorderFile)
+      assert.equal(input.task, 'transcribe')
+      return { text: 'Ada sender budsjettet på fredag.' }
+    }
+    assert.equal(input.response_format.type, 'json_object')
+    return { response: { summary: 'Ada sender budsjettet.', decisions: [], actions: ['Send budsjettet på fredag.'] } }
+  } } }
+  const optIn = request => {
+    request.headers.set('x-omar-ai-fallback', 'cloudflare')
+    return request
+  }
+  const rejected = async () => new Response(null, { status: 401 })
+  const speech = await handleRequest(optIn(endpoint('/v1/transcribe', recorderFile, 'audio/mp4')), aiEnv, rejected)
+  assert.deepEqual(await speech.json(), { text: 'Ada sender budsjettet på fredag.', provider: 'cloudflare' })
+  const summary = await handleRequest(optIn(textRequest()), aiEnv, async () => { throw new TypeError('connection failure') })
+  assert.equal((await summary.json()).provider, 'cloudflare')
+  assert.equal((await handleRequest(textRequest(), aiEnv, rejected)).status, 502)
+  assert.equal((await handleRequest(optIn(textRequest('task')), aiEnv, rejected)).status, 502)
+  assert.equal(seen.length, 2)
+})

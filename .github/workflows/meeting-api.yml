@@ -27,10 +27,7 @@ jobs:
           node-version-file: .nvmrc
       - run: node --test backend/*.test.mjs
       - name: Install audio tools for live tests
-        env:
-          HAS_AI_KEY: ${{ secrets.OMAR_API_OPENAI_API_KEY != '' }}
         run: |
-          if [ "$HAS_AI_KEY" != true ]; then exit 0; fi
           packages=()
           command -v espeak-ng >/dev/null || packages+=(espeak-ng)
           command -v ffmpeg >/dev/null || packages+=(ffmpeg)
