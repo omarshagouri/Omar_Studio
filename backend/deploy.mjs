@@ -88,8 +88,17 @@ async function smokeRequest(path, type, body) {
   return { status: response.status, value: await response.json().catch(() => null) }
 }
 
+function requireSmokeSuccess(result, operation) {
+  if (result.status === 200) return
+  const providerError = result.value?.error
+  const knownErrors = ['OpenAI is rate limited. Try again later.', 'OpenAI rejected the backend credentials.',
+    'OpenAI could not process the request.', 'OpenAI timed out. Try again from the saved meeting.', 'No speech was transcribed.']
+  throw new Error(`${operation} returned HTTP ${result.status}.${knownErrors.includes(providerError) ? ' ' + providerError : ''}`)
+}
+
 if (openAIKey) {
   const directory = await mkdtemp(join(tmpdir(), 'omar-meeting-smoke-'))
+  let stage = 'speech fixture setup'
   try {
     for (const fixture of [
       { name: 'English', voice: 'en-us', text: 'This is a meeting about the budget. Ada will send the budget on Friday.', match: /budget/i },
@@ -97,18 +106,28 @@ if (openAIKey) {
     ]) {
       const wav = join(directory, `${fixture.voice}.wav`)
       const m4a = join(directory, `${fixture.voice}.m4a`)
+      stage = `${fixture.name} speech generation`
       execFileSync('espeak-ng', ['-v', fixture.voice, '-w', wav, fixture.text], { stdio: 'ignore' })
+      stage = `${fixture.name} AAC encoding`
       execFileSync('ffmpeg', ['-loglevel', 'error', '-i', wav, '-ar', '24000', '-ac', '1', '-b:a', '48k', m4a])
+      stage = `${fixture.name} transcription`
       const transcript = await smokeRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
-      assert.equal(transcript.status, 200, `${fixture.name} transcription returned HTTP ${transcript.status}`)
+      requireSmokeSuccess(transcript, stage)
       assert(typeof transcript.value?.text === 'string' && fixture.match.test(transcript.value.text), `${fixture.name} speech was not transcribed as expected`)
+      stage = `${fixture.name} summary`
       const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
-      assert.equal(summary.status, 200, `${fixture.name} summary returned HTTP ${summary.status}`)
+      requireSmokeSuccess(summary, stage)
       assert(typeof summary.value?.summary === 'string' && summary.value.summary.trim() &&
         Array.isArray(summary.value.decisions) && Array.isArray(summary.value.actions), `${fixture.name} summary has an invalid structure`)
     }
     const mode = accessToken ? 'via the production URL' : 'with the deployed API handler and live OpenAI from CI'
     console.log(`::notice title=OpenAI verified::English and Norwegian synthetic audio were transcribed and summarized ${mode}.`)
+  } catch (error) {
+    const detail = stage.endsWith('transcription') || stage.endsWith('summary')
+      ? error.message
+      : (error.code === 'ENOENT' ? 'Required command is missing from the runner.' : `Command failed with exit status ${error.status ?? 'unknown'}.`)
+    console.log(`::error title=OpenAI smoke test failed::${stage}. ${detail}`)
+    process.exitCode = 1
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
