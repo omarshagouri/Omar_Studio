@@ -11,7 +11,7 @@ import { device } from '../../workspace/native'
 import { previewRecording } from './audio'
 import { MeetingAction, MeetingActions, MeetingTabs, RecordingRow, type MeetingTab } from './MeetingControls'
 import { formatDuration, formatMeetingDate, formatNotes, recordingSegments, searchMeetings, type Meeting } from './model'
-import { processMeeting } from './processing'
+import { processMeeting, retranscribeMeeting } from './processing'
 import { useMeetingSession } from './session'
 
 function confirmDeletion(title: string, remove: () => Promise<void>) {
@@ -216,6 +216,11 @@ export function MeetingDetailsScreen({ route, navigation }: NativeStackScreenPro
         {!meeting.transcript && transcribedParts > 0 && <Label tone="muted">Transcription saved for {transcribedParts} of {parts.length} parts.</Label>}
         <MeetingAction title={meeting.transcript ? 'Edit transcript' : 'Add transcript'} icon="create-outline" disabled={busy}
           onPress={() => setTranscriptDraft(meeting.transcript ?? '')} />
+        {!!parts.length && (!!meeting.transcript || transcribedParts > 0) &&
+          <MeetingAction title="Retranscribe audio" icon="refresh-outline" disabled={busy || editing} onPress={() => void run('Preparing audio…', async () => {
+            await retranscribeMeeting(meeting, connection, patch, setProgress)
+            setMessage(notes ? 'Transcript updated. Regenerate the summary to use it.' : 'Transcript updated.')
+          })} />}
       </>}
     </Card> : <Card>
       {draft ? <>

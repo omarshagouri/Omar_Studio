@@ -23,7 +23,7 @@ export function supportsMeetingFallback(url: string) {
 }
 
 async function request(connection: Connection, path: string, body: string | File | null, contentType: string | undefined,
-  { acceptSilence = false, allowFallback = false, timeoutMs = 180_000 } = {}): Promise<unknown> {
+  { acceptSilence = false, allowFallback = false, timeoutMs = 180_000, transcriptionPrompt = '' } = {}): Promise<unknown> {
   const base = normalizeBackendUrl(connection.url)
   if (!base || !connection.token) throw new Error('Connect your private backend in Settings first.')
   const controller = new AbortController()
@@ -34,6 +34,7 @@ async function request(connection: Connection, path: string, body: string | File
       headers: {
         Authorization: 'Bearer ' + connection.token, ...(contentType && { 'Content-Type': contentType }),
         ...(allowFallback && supportsMeetingFallback(base) && { 'X-Omar-AI-Fallback': 'cloudflare' }),
+        ...(transcriptionPrompt && { 'X-Omar-Transcription-Prompt': encodeURIComponent(transcriptionPrompt) }),
       },
       body: body ?? undefined,
     })
@@ -63,17 +64,22 @@ export async function getMeetingEmailRecipient(connection: Connection): Promise<
   return value.recipient
 }
 
-export async function transcribe(connection: Connection, uri: string, acceptSilence = false, allowFallback = false): Promise<string> {
+export async function transcribe(connection: Connection, uri: string,
+  { acceptSilence = false, allowFallback = false, prompt = '' } = {}): Promise<string> {
   const file = new File(uri)
   if (!file.exists || file.size === 0) throw new Error('Local recording could not be located.')
   if (file.size > maximumAudioBytes) throw new Error('This recording exceeds the 16 MB upload limit.')
-  const value = await request(connection, '/v1/transcribe', file, 'audio/mp4', { acceptSilence, allowFallback }) as { text?: unknown } | null
+  const value = await request(connection, '/v1/transcribe', file, 'audio/mp4', {
+    acceptSilence, allowFallback, transcriptionPrompt: prompt,
+  }) as { text?: unknown } | null
   if (typeof value?.text !== 'string' || (!acceptSilence && !value.text.trim())) throw new Error('No transcript was returned.')
   return acceptSilence ? value.text.trim() : value.text
 }
 
-export async function analyze(connection: Connection, text: string, kind: AnalysisKind, allowFallback = false): Promise<Notes> {
-  const value = await request(connection, '/v1/analyze', JSON.stringify({ kind, text }), 'application/json', { allowFallback }) as Partial<Notes> | null
+export async function analyze(connection: Connection, text: string, kind: AnalysisKind,
+  { allowFallback = false, prompt = '' } = {}): Promise<Notes> {
+  const value = await request(connection, '/v1/analyze', JSON.stringify({ kind, text, ...(prompt && { prompt }) }),
+    'application/json', { allowFallback }) as Partial<Notes> | null
   if (!value || typeof value.summary !== 'string' || !Array.isArray(value.decisions) || !Array.isArray(value.actions) ||
       !value.decisions.every(item => typeof item === 'string') || !value.actions.every(item => typeof item === 'string')) {
     throw new Error('The backend returned invalid meeting notes.')

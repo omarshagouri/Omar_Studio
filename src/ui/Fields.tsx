@@ -1,11 +1,11 @@
 import { Pressable, Text, TextInput, View, StyleSheet } from 'react-native'
 import { Label } from './components'
 import { useStudioTheme } from './theme'
-export function Field({ label, value, onChange, multiline = false, secret = false, editable = true, numeric = false }: { label: string; value: string; onChange: (v: string) => void; multiline?: boolean; secret?: boolean; editable?: boolean; numeric?: boolean }) {
+export function Field({ label, value, onChange, multiline = false, secret = false, editable = true, numeric = false, maxLength }: { label: string; value: string; onChange: (v: string) => void; multiline?: boolean; secret?: boolean; editable?: boolean; numeric?: boolean; maxLength?: number }) {
   const { colors } = useStudioTheme()
   return <View style={styles.field}>
     <Label variant="caption">{label}</Label>
-    <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} multiline={multiline} secureTextEntry={secret} editable={editable} keyboardType={numeric ? 'number-pad' : 'default'} autoCorrect={!secret} autoCapitalize={secret ? 'none' : 'sentences'} style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }, multiline && styles.multiline]} />
+    <TextInput accessibilityLabel={label} value={value} onChangeText={onChange} multiline={multiline} secureTextEntry={secret} editable={editable} maxLength={maxLength} keyboardType={numeric ? 'number-pad' : 'default'} autoCorrect={!secret} autoCapitalize={secret ? 'none' : 'sentences'} style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }, multiline && styles.multiline]} />
   </View>
 }
 export function ErrorText({ message }: { message: string }) { return message ? <Label tone="danger">{message}</Label> : null }
