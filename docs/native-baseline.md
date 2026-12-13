@@ -16,4 +16,4 @@ Use a reviewed `ios-native-*` tag for a native runtime build. Feature branch pus
 
 On an iPhone, install the IPA over the existing app with the same Sideloadly identity. Verify existing meetings, record and pause/resume, then import a file and select or take a photo in Capture. Share an attachment, schedule a reminder on a future Secretary task, then complete it and verify cancellation. Padel opens Capture for match screenshots. AmpCoreX can send the next production action to Secretary.
 
-Provider credentials belong in the backend's Cloudflare secrets. The app uses its separate Keychain token. The baseline deployment can provision that token once when no production token exists and return it encrypted to the designated recipient.
+Provider credentials belong in the backend's Cloudflare secrets. The app uses its separate Keychain token. The initial token was provisioned in Cloudflare and handed off privately. Rotate it only when needed through the backend secret and update the app connection after rotation.
