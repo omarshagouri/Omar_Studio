@@ -9,8 +9,10 @@ const base = 'https://private-backend.example'
 const endpoint = (path, body, type, auth = token) => new Request(base + path, {
   method: 'POST', headers: { authorization: 'Bearer ' + auth, 'content-type': type }, body,
 })
-const textRequest = (kind = 'meeting') => endpoint('/v1/analyze', JSON.stringify({ kind, text: 'Ada will send the plan Friday.' }), 'application/json')
+const textRequest = (kind = 'meeting', prompt) => endpoint('/v1/analyze', JSON.stringify({ kind, text: 'Ada will send the plan Friday.', prompt }), 'application/json')
 const recorderFile = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 77, 52, 65, 32])
+const speechGuidance = 'Names and terms include Ålesund and Q&A.'
+const summaryGuidance = 'Lead with next steps and include dates.'
 
 test('health and authenticated routes fail closed without a token', async () => {
   assert.equal((await handleRequest(new Request(base + '/health'), {})).status, 200)
@@ -37,11 +39,14 @@ test('the meeting email recipient is only returned to authenticated callers', as
 
 test('validates audio and sends it to the transcription endpoint without redirects', async () => {
   assert.equal((await handleRequest(endpoint('/v1/transcribe', 'not audio', 'audio/mp4'), env, assert.fail)).status, 400)
-  const response = await handleRequest(endpoint('/v1/transcribe', recorderFile, 'audio/mp4'), env, async (url, options) => {
+  const input = endpoint('/v1/transcribe', recorderFile, 'audio/mp4')
+  input.headers.set('x-omar-transcription-prompt', encodeURIComponent(speechGuidance))
+  const response = await handleRequest(input, env, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/audio/transcriptions')
     assert.equal(options.redirect, 'error')
     assert.equal(options.headers.Authorization, 'Bearer fake-provider-key')
     assert.equal(options.body.has('language'), false)
+    assert.equal(options.body.get('prompt'), speechGuidance)
     assert.deepEqual(new Uint8Array(await options.body.get('file').arrayBuffer()), recorderFile)
     return Response.json({ text: 'Ada will send the plan Friday.' })
   })
@@ -55,14 +60,30 @@ test('distinguishes a silent part from a failed transcription so the app can adv
 })
 
 test('uses a common analysis contract and filters provider metadata', async () => {
-  const response = await handleRequest(textRequest('task'), env, async (url, options) => {
+  const response = await handleRequest(textRequest('task', summaryGuidance), env, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/chat/completions')
     assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).kind, 'task')
+    assert(!JSON.parse(options.body).messages[0].content.includes(summaryGuidance))
     return Response.json({ choices: [{ message: { content: JSON.stringify({
       summary: 'Review the plan.', decisions: [], actions: ['Ada sends the plan Friday.'], internal: 'ignore',
     }) } }] })
   })
   assert.deepEqual(await response.json(), { summary: 'Review the plan.', decisions: [], actions: ['Ada sends the plan Friday.'] })
+})
+
+test('uses the edited meeting summary prompt in a text-only request and retains the required format', async () => {
+  const response = await handleRequest(textRequest('meeting', summaryGuidance), env, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/chat/completions')
+    assert.equal(options.headers['Content-Type'], 'application/json')
+    const body = JSON.parse(options.body)
+    assert.match(body.messages[0].content, /JSON object/)
+    assert(body.messages[0].content.endsWith(summaryGuidance))
+    assert.deepEqual(JSON.parse(body.messages[1].content), { kind: 'meeting', text: 'Ada will send the plan Friday.' })
+    return Response.json({ choices: [{ message: { content: '{"summary":"Planning","decisions":[],"actions":[]}' } }] })
+  })
+  assert.equal(response.status, 200)
+  const oversized = await handleRequest(textRequest('meeting', 'a'.repeat(2001)), env, assert.fail)
+  assert.equal(oversized.status, 400)
 })
 
 test('returns a safe retryable failure and hides provider error details', async () => {
@@ -80,9 +101,11 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
     if (model.includes('whisper')) {
       assert.deepEqual(new Uint8Array(Buffer.from(input.audio, 'base64')), recorderFile)
       assert.equal(input.task, 'transcribe')
+      assert.equal(input.initial_prompt, speechGuidance)
       return { text: 'Ada sender budsjettet på fredag.', transcription_info: { language: 'no' } }
     }
     assert.match(input.messages[0].content, /summary .*decisions .*actions/)
+    assert(input.messages[0].content.endsWith(summaryGuidance))
     return { response: '```json\n{"summary":"Ada sender budsjettet.","decisions":[],"actions":["Send budsjettet på fredag."]}\n```' }
   } } }
   const optIn = request => {
@@ -90,9 +113,11 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
     return request
   }
   const rejected = async () => new Response(null, { status: 401 })
-  const speech = await handleRequest(optIn(endpoint('/v1/transcribe', recorderFile, 'audio/mp4')), aiEnv, rejected)
+  const audio = optIn(endpoint('/v1/transcribe', recorderFile, 'audio/mp4'))
+  audio.headers.set('x-omar-transcription-prompt', encodeURIComponent(speechGuidance))
+  const speech = await handleRequest(audio, aiEnv, rejected)
   assert.deepEqual(await speech.json(), { text: 'Ada sender budsjettet på fredag.', provider: 'cloudflare', language: 'no' })
-  const summary = await handleRequest(optIn(textRequest()), aiEnv, async () => { throw new TypeError('connection failure') })
+  const summary = await handleRequest(optIn(textRequest('meeting', summaryGuidance)), aiEnv, async () => { throw new TypeError('connection failure') })
   assert.equal((await summary.json()).provider, 'cloudflare')
   assert.equal((await handleRequest(textRequest(), aiEnv, rejected)).status, 502)
   assert.equal((await handleRequest(optIn(textRequest('task')), aiEnv, rejected)).status, 502)

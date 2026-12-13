@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { sealedRecipient } from './meeting-email.mjs'
+import { defaultMeetingPrompts, summaryFormatInstruction, summaryPromptLimit, transcriptionPromptLimit } from './meeting-prompts.ts'
 
 const audioLimit = 16 * 1024 * 1024
 const textLimit = 512 * 1024
@@ -100,15 +101,22 @@ async function runInference(primary, alternative, binding) {
 
 async function transcribe(request, env, fetchProvider, binding) {
   if (request.headers.get('content-type') !== 'audio/mp4') throw problem('Expected an M4A recording.', 415)
+  const encodedPrompt = request.headers.get('x-omar-transcription-prompt') ?? ''
+  if (encodedPrompt.length > transcriptionPromptLimit * 12) throw problem('The transcription prompt is too long.', 400)
+  let guidance
+  try { guidance = decodeURIComponent(encodedPrompt).trim() }
+  catch { throw problem('Invalid transcription prompt.', 400) }
+  if (guidance.length > transcriptionPromptLimit) throw problem('The transcription prompt is too long.', 400)
   const audio = await readBody(request, audioLimit)
   if (audio.length < 12 || audio.toString('ascii', 4, 8) !== 'ftyp') throw problem('Invalid M4A recording.', 400)
   const { value, provider } = await runInference(async () => {
     const upload = new FormData()
     upload.append('file', new Blob([audio], { type: 'audio/mp4' }), 'meeting.m4a')
     upload.append('model', env.OPENAI_TRANSCRIPTION_MODEL || 'gpt-4o-mini-transcribe')
+    if (guidance) upload.append('prompt', guidance)
     return openAI(fetchProvider, env, 'audio/transcriptions', upload, undefined, !!binding)
   }, ai => ai.run('@cf/openai/whisper-large-v3-turbo', {
-    audio: audio.toString('base64'), task: 'transcribe', vad_filter: true,
+    audio: audio.toString('base64'), task: 'transcribe', vad_filter: true, ...(guidance && { initial_prompt: guidance }),
   }), binding)
   if (typeof value?.text !== 'string') throw problem('The transcription service returned an invalid response.', 502)
   if (!value.text.trim()) throw problem('No speech was transcribed.', 422, 'no_speech')
@@ -126,11 +134,16 @@ async function analyze(request, env, fetchProvider, binding) {
   if (typeof input?.text !== 'string' || !input.text.trim() || input.text.length > 100_000 || !kinds.has(input.kind)) {
     throw problem('A valid transcript or note of at most 100,000 characters is required.', 400)
   }
+  const meeting = input.kind === 'meeting'
+  if (meeting && input.prompt !== undefined && (typeof input.prompt !== 'string' || input.prompt.length > summaryPromptLimit)) {
+    throw problem('The summary prompt must be text of at most 2,000 characters.', 400)
+  }
+  const summaryPrompt = meeting ? [summaryFormatInstruction, input.prompt?.trim() || defaultMeetingPrompts.summary].join('\n\n') : notesPrompt
   const prompt = {
     response_format: { type: 'json_object' },
-    messages: [{ role: 'system', content: notesPrompt }, { role: 'user', content: JSON.stringify({ kind: input.kind, text: input.text }) }],
+    messages: [{ role: 'system', content: summaryPrompt }, { role: 'user', content: JSON.stringify({ kind: input.kind, text: input.text }) }],
   }
-  const meetingBinding = input.kind === 'meeting' ? binding : undefined
+  const meetingBinding = meeting ? binding : undefined
   const { value, provider } = await runInference(async () => {
     const result = await openAI(fetchProvider, env, 'chat/completions', JSON.stringify({
       ...prompt, model: env.OPENAI_TEXT_MODEL || 'gpt-4o-mini',
@@ -138,7 +151,7 @@ async function analyze(request, env, fetchProvider, binding) {
     return result?.choices?.[0]?.message?.content
   }, async ai => {
     const result = await ai.run('@cf/mistralai/mistral-small-3.1-24b-instruct', {
-      messages: [{ role: 'system', content: notesPrompt + ' Use one JSON object with no commentary. Use empty arrays for sections with no items.' }, prompt.messages[1]],
+      messages: prompt.messages,
       max_tokens: 1000,
     })
     return result?.response ?? result?.choices?.[0]?.message?.content ?? result

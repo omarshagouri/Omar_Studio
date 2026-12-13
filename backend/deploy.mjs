@@ -84,10 +84,10 @@ if (preserveSettings) console.log('::notice title=Meeting email verified::The pr
 const status = domains.find(item => item.name === domain)?.status
 console.log(`::notice title=Meeting API deployed::${origin}; Namecheap CNAME omar-api → ${target}; custom domain ${status}.`)
 const smokeToken = accessToken || randomBytes(32).toString('hex')
-async function smokeRequest(path, type, body) {
+async function smokeRequest(path, type, body, headers = {}) {
   const response = await fetch(smokeOrigin + path, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(178_000),
-    headers: { 'Content-Type': type, Authorization: 'Bearer ' + smokeToken, 'X-Omar-AI-Fallback': 'cloudflare' }, body,
+    headers: { 'Content-Type': type, Authorization: 'Bearer ' + smokeToken, 'X-Omar-AI-Fallback': 'cloudflare', ...headers }, body,
   })
   return { status: response.status, value: await response.json().catch(() => null) }
 }
@@ -130,7 +130,7 @@ let smokeOrigin = origin
       stage = 'isolated test deployment'
       // Test the same deployed Pages code and binding without sending the existing iPhone token to CI.
       const name = `omar-meeting-smoke-${randomBytes(6).toString('hex')}`
-      await Promise.all(['public', 'functions', 'service.mjs', 'meeting-email.mjs'].map(path => cp(path, join(directory, path), { recursive: true })))
+      await Promise.all(['public', 'functions', 'service.mjs', 'meeting-email.mjs', 'meeting-prompts.ts'].map(path => cp(path, join(directory, path), { recursive: true })))
       const config = (await readFile('wrangler.toml', 'utf8')).replace(/^name = .*$/m, `name = ${JSON.stringify(name)}`)
       await writeFile(join(directory, 'wrangler.toml'), `${config}\n[vars]\nSTUDIO_ACCESS_TOKEN = ${JSON.stringify(smokeToken)}\n`, { mode: 0o600 })
       wrangler(['project', 'create', name, '--production-branch', 'production'], undefined, directory)
@@ -153,7 +153,9 @@ let smokeOrigin = origin
       stage = `${fixture.name} AAC encoding`
       execFileSync('ffmpeg', ['-loglevel', 'error', '-i', wav, '-ar', '24000', '-ac', '1', '-b:a', '48k', m4a])
       stage = `${fixture.name} transcription`
-      const transcript = await smokeRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a))
+      const transcript = await smokeRequest('/v1/transcribe', 'audio/mp4', await readFile(m4a), {
+        'X-Omar-Transcription-Prompt': encodeURIComponent(fixture.voice === 'nb' ? 'Behold språk og navn slik de blir sagt.' : 'Keep names and wording as spoken.'),
+      })
       requireSmokeSuccess(transcript, stage)
       if (transcript.value?.provider === 'cloudflare') usedBackup = true
       const detected = transcript.value?.language
@@ -164,7 +166,9 @@ let smokeOrigin = origin
         `${fixture.name} speech was not transcribed as expected${detected ? ` (detected ${detected})` : ''}`)
       if (!matchesLanguage) console.log(`::warning title=Norwegian language detection::The synthetic recording was labeled ${detected}; automatic detection with human audio remains unverified.`)
       stage = `${fixture.name} summary`
-      const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({ kind: 'meeting', text: transcript.value.text }))
+      const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({
+        kind: 'meeting', text: transcript.value.text, prompt: 'Write a brief summary in the language of the transcript. Include deadlines that were mentioned.',
+      }))
       requireSmokeSuccess(summary, stage)
       if (summary.value?.provider === 'cloudflare') usedBackup = true
       assert(typeof summary.value?.summary === 'string' && summary.value.summary.trim() &&
@@ -172,7 +176,7 @@ let smokeOrigin = origin
     }
     const mode = accessToken ? 'via the production URL' : 'via an authenticated Pages test deployment using the production code'
     const providers = usedBackup ? ' Cloudflare AI handled at least one request.' : ' OpenAI handled all requests.'
-    console.log(`::notice title=Meeting AI verified::English and Norwegian test audio were transcribed and summarized ${mode}.${providers}`)
+    console.log(`::notice title=Meeting AI verified::English and Norwegian test audio were transcribed and summarized with custom prompts ${mode}.${providers}`)
   } catch (error) {
     const detail = stage.endsWith('transcription') || stage.endsWith('summary')
       ? error.message
