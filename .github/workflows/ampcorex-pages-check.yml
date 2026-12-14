@@ -2,7 +2,7 @@ name: Inspect existing AmpCoreX Pages configuration
 on:
   push:
     branches: [feat/ampcorex-live-dashboard]
-    paths: [.github/workflows/ampcorex-pages-check.yml]
+    paths: [.github/workflows/ampcorex-pages-check.yml, backend/dashboard-identity.mjs, backend/verify-dashboard.mjs]
 permissions:
   contents: read
   id-token: write
