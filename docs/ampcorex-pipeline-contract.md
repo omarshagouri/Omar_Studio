@@ -10,10 +10,10 @@ Return HTTP 200 and JSON:
 - The client projects and validates all sixteen tabs, consolidates rows, preserves original display IDs, classifies status and calculates costs. The app uses a private native-only AsyncStorage snapshot and never reads or displays production data in web previews.
 - Source IDs are specified in the private development tracker. Implement server integration with existing read-only Google/Windmill authorization, no new infrastructure and no modifications to production scripts/schedules/rows.
 
-## Server bindings
+## Automatic authorization
 
-The existing Pages backend uses STUDIO_ACCESS_TOKEN and requires private AMPCOREX_SF_ID and AMPCOREX_LF_ID bindings from the tracker plus a secret WM_TOKEN restricted to reading the three Google variables. Never use an administrator token.
+The iPhone restores the existing private Keychain connection. Preserve STUDIO_ACCESS_TOKEN on Pages. Never copy the device credential to Actions. Only the dashboard GET also accepts a short-lived GitHub Actions OIDC token. The verifier checks GitHub's signature, issuer, exact audience, repository and owner IDs, push event, branch, workflow, commit and lifetime. Other routes use the existing Studio authentication exclusively.
 
-Verified against deployed f/ampcorex/common/native_data and variable metadata in workspace ampcorex. The helper lowercases credential names under f/ampcorex/config/credentials/. The backend pins the same three paths ending in studio_google_client_id, studio_google_client_secret and studio_google_refresh_token. No workspace or path overrides are needed.
+The existing Pages project needs a secret WM_TOKEN restricted to reading five Windmill variables in workspace ampcorex. Under f/ampcorex/config/credentials/ the names are studio_google_client_id, studio_google_client_secret, studio_google_refresh_token, studio_sf_pipeline_id and studio_lf_pipeline_id. The IDs are encrypted in Windmill. Do not use an administrator token.
 
-The service exchanges the existing refresh token at Google and only requests Sheets values:batchGet. It validates the normalized headers at the verified source columns and rejects schema drift. No job or script is run. Before tagging, verify unauthorized access fails and compare the authenticated response with direct reads of both sources.
+The backend exchanges the existing Google authorization and issues only Sheets values:batchGet reads. The Pages check verifies GitHub identity independently before checking bindings, health, anonymous denial and authenticated reads. Compare all sixteen tabs against direct source reads before tagging.

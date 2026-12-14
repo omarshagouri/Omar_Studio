@@ -1,3 +1,5 @@
+import { verifyDashboardIdentity } from './dashboard-identity.mjs'
+
 const stages = ['Scored', 'Scripted', 'Recorded', 'Metadata', 'Thumbnail', 'Visualized', 'Rendered', 'Covered']
 const costColumns = { SF: 'LJINJJKJ', LF: 'LIIPKIIJ' }
 
@@ -5,17 +7,16 @@ function check(condition) {
   if (!condition) throw new Error('Invalid pipeline source')
 }
 
+async function variable(env, read, name) {
+  const url = 'https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/f/ampcorex/config/credentials/studio_' + name
+  const value = await read(url, { headers: { Authorization: 'Bearer ' + env.WM_TOKEN } })
+  check(typeof value === 'string' && value.length)
+  return value
+}
+
 async function googleToken(env, read) {
-  check(env.WM_TOKEN)
-  // Mirror loadCredentials in the deployed f/ampcorex/common/native_data helper.
   const fields = ['client_id', 'client_secret', 'refresh_token']
-  const credentials = await Promise.all(fields.map(async field => {
-    const path = 'f/ampcorex/config/credentials/studio_google_' + field
-    const value = await read('https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/' + path,
-      { headers: { Authorization: 'Bearer ' + env.WM_TOKEN } })
-    check(typeof value === 'string' && value.length)
-    return [field, value]
-  }))
+  const credentials = await Promise.all(fields.map(async field => [field, await variable(env, read, 'google_' + field)]))
   const result = await read('https://oauth2.googleapis.com/token', {
     method: 'POST', body: new URLSearchParams([...credentials, ['grant_type', 'refresh_token']]),
   })
@@ -58,10 +59,13 @@ export async function pipelines(request, authorized, env, provider) {
   const reply = (body, status) => Response.json(body, { status, headers: {
     'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
   } })
+  if (!authorized && request.method === 'GET') {
+    const token = request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/)?.[1]
+    authorized = await verifyDashboardIdentity(token, provider)
+  }
   if (!authorized) return reply({ error: 'Unauthorized' }, 401)
   if (request.method !== 'GET') return reply({ error: 'Method not allowed' }, 405)
-  const ids = [env.AMPCOREX_SF_ID, env.AMPCOREX_LF_ID]
-  if (ids[0] === ids[1] || !ids.every(id => id && /^[\w-]+$/.test(id))) return reply({ error: 'Sources unavailable' }, 503)
+  if (!env.WM_TOKEN) return reply({ error: 'Sources unavailable' }, 503)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 17000)
   async function read(url, options) {
@@ -70,6 +74,8 @@ export async function pipelines(request, authorized, env, provider) {
     return response.json()
   }
   try {
+    const ids = await Promise.all(['sf_pipeline_id', 'lf_pipeline_id'].map(name => variable(env, read, name)))
+    check(ids[0] !== ids[1] && ids.every(id => /^[\w-]+$/.test(id)))
     const token = await googleToken(env, read)
     const sources = await Promise.all([sheet('SF', ids[0], token, read), sheet('LF', ids[1], token, read)])
     return reply({ syncedAt: new Date().toISOString(), tabs: sources.flat() }, 200)

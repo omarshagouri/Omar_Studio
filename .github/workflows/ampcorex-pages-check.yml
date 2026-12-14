@@ -3,24 +3,30 @@ on:
   push:
     branches: [feat/ampcorex-live-dashboard]
     paths: [.github/workflows/ampcorex-pages-check.yml]
-permissions: {}
+permissions:
+  contents: read
+  id-token: write
 jobs:
   inspect:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - name: Verify short-lived workflow authorization
+        run: node backend/verify-dashboard.mjs --identity-only
       - name: Check existing production bindings without reading secret values
+        if: always()
         env:
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HAS_ACCESS: ${{ secrets.OMAR_API_ACCESS_TOKEN != '' }}
-          HAS_WM: ${{ secrets.WM_TOKEN != '' }}
-          HAS_SF: ${{ secrets.AMPCOREX_SF_ID != '' }}
-          HAS_LF: ${{ secrets.AMPCOREX_LF_ID != '' }}
         run: |
           node --input-type=module <<'JS'
-          const {ACCOUNT, TOKEN, HAS_ACCESS, HAS_WM, HAS_SF, HAS_LF} = process.env
-          console.log('Actions availability (Studio, Windmill, SF, LF)', HAS_ACCESS, HAS_WM, HAS_SF, HAS_LF)
+          const { ACCOUNT, TOKEN } = process.env
           if (!/^[a-f0-9]{32}$/.test(ACCOUNT) || !TOKEN) throw Error('Missing Cloudflare access')
           const response = await fetch('https://api.cloudflare.com/client/v4/accounts/' + ACCOUNT + '/pages/projects/ampcorex-omar-api', {
             headers: {authorization: 'Bearer ' + TOKEN}, redirect: 'error', signal: AbortSignal.timeout(15000)
@@ -29,11 +35,10 @@ jobs:
           const {result} = await response.json()
           if (result.production_branch !== 'production') throw Error('Unexpected production branch')
           const config = result.deployment_configs.production
-          for (const key of ['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN','AMPCOREX_SF_ID','AMPCOREX_LF_ID']) {
+          for (const key of ['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN']) {
             console.log(key, config.env_vars?.[key] ? 'bound' : 'missing')
           }
           console.log('AI binding present', Boolean(config.ai))
-          console.log('Related binding names', Object.keys(config.env_vars ?? {}).filter(k => /^(?:WM_|WINDMILL|STUDIO_GOOGLE|GOOGLE_|AMPCOREX_)[A-Z0-9_]+$/.test(k)).join(',') || 'none')
           if (result.subdomain !== 'ampcorex-omar-api.pages.dev') throw Error('Unexpected Pages subdomain')
           console.log('Production deployment ID', result.canonical_deployment?.id)
           for (const path of ['/health','/v1/ampcorex/pipelines']) {
@@ -46,7 +51,9 @@ jobs:
             }
             if (path !== '/health' && r.status !== 401) throw Error('Expected unauthorized denial')
           }
-          if (!['WM_TOKEN','AMPCOREX_SF_ID','AMPCOREX_LF_ID'].every(k => config.env_vars?.[k])) {
+          if (config.env_vars?.WM_TOKEN?.type !== 'secret_text') {
             throw Error('Incomplete dashboard bindings')
           }
           JS
+      - name: Verify live dashboard
+        run: node backend/verify-dashboard.mjs

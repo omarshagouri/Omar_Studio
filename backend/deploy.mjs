@@ -10,11 +10,9 @@ const project = 'ampcorex-omar-api'
 const domain = 'omar-api.ampcorex.com'
 const account = process.env.CLOUDFLARE_ACCOUNT_ID
 const apiToken = process.env.CLOUDFLARE_API_TOKEN
-const accessToken = process.env.OMAR_API_ACCESS_TOKEN
 const openAIKey = process.env.OMAR_API_OPENAI_API_KEY
 const preserveSettings = process.env.OMAR_API_PRESERVE_SETTINGS === 'true'
 if (!account || !/^[a-f0-9]{32}$/.test(account) || !apiToken) throw new Error('Existing Cloudflare deployment secrets are required.')
-if (accessToken && !/^[!-~]{32,256}$/.test(accessToken)) throw new Error('OMAR_API_ACCESS_TOKEN must have 32 to 256 printable characters.')
 
 const api = `https://api.cloudflare.com/client/v4/accounts/${account}/pages/projects/`
 async function pages(path, body, name = project, method = body ? 'POST' : 'GET') {
@@ -65,7 +63,6 @@ if (!preserveSettings && !domains.some(item => item.name === domain)) {
   domains = [...domains, registered]
 }
 
-if (!preserveSettings && accessToken) wrangler(['secret', 'put', 'STUDIO_ACCESS_TOKEN', '--project-name', project], accessToken)
 if (openAIKey) {
   wrangler(['secret', 'put', 'OPENAI_API_KEY', '--project-name', project], openAIKey)
   console.log('::notice title=OpenAI secret configured::Cloudflare accepted OPENAI_API_KEY.')
@@ -83,7 +80,7 @@ assert.equal(privateEmail.status, 401, 'The deployed API must keep the recipient
 if (preserveSettings) console.log('::notice title=Meeting email verified::The production backend can resolve the configured recipient and denies unauthenticated requests.')
 const status = domains.find(item => item.name === domain)?.status
 console.log(`::notice title=Meeting API deployed::${origin}; Namecheap CNAME omar-api → ${target}; custom domain ${status}.`)
-const smokeToken = accessToken || randomBytes(32).toString('hex')
+const smokeToken = randomBytes(32).toString('hex')
 async function smokeRequest(path, type, body, headers = {}) {
   const response = await fetch(smokeOrigin + path, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(178_000),
@@ -126,11 +123,11 @@ let smokeOrigin = origin
   let usedBackup = false
   let smokeProject
   try {
-    if (!accessToken) {
+    {
       stage = 'isolated test deployment'
       // Test the same deployed Pages code and binding without sending the existing iPhone token to CI.
       const name = `omar-meeting-smoke-${randomBytes(6).toString('hex')}`
-      await Promise.all(['public', 'functions', 'service.mjs', 'pipelines.mjs', 'meeting-email.mjs', 'meeting-prompts.ts'].map(path => cp(path, join(directory, path), { recursive: true })))
+      await Promise.all(['public', 'functions', 'service.mjs', 'pipelines.mjs', 'dashboard-identity.mjs', 'meeting-email.mjs', 'meeting-prompts.ts'].map(path => cp(path, join(directory, path), { recursive: true })))
       const config = (await readFile('wrangler.toml', 'utf8')).replace(/^name = .*$/m, `name = ${JSON.stringify(name)}`)
       await writeFile(join(directory, 'wrangler.toml'), `${config}\n[vars]\nSTUDIO_ACCESS_TOKEN = ${JSON.stringify(smokeToken)}\n`, { mode: 0o600 })
       wrangler(['project', 'create', name, '--production-branch', 'production'], undefined, directory)
@@ -175,7 +172,7 @@ let smokeOrigin = origin
       assert(typeof summary.value?.summary === 'string' && summary.value.summary.trim() &&
         Array.isArray(summary.value.decisions) && Array.isArray(summary.value.actions), `${fixture.name} summary has an invalid structure`)
     }
-    const mode = accessToken ? 'via the production URL' : 'via an authenticated Pages test deployment using the production code'
+    const mode = 'via an authenticated Pages test deployment using the production code'
     const providers = usedBackup ? ' Cloudflare AI handled at least one request.' : ' OpenAI handled all requests.'
     console.log(`::notice title=Meeting AI verified::English and Norwegian test audio were transcribed and summarized with a fully custom summary prompt ${mode}.${providers}`)
   } catch (error) {

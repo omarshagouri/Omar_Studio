@@ -4,7 +4,6 @@ import { handleRequest } from './service.mjs'
 
 const env = {
   STUDIO_ACCESS_TOKEN: 'x'.repeat(32), WM_TOKEN: 'windmill',
-  AMPCOREX_SF_ID: 'short', AMPCOREX_LF_ID: 'long',
 }
 function call(provider, method = 'GET', token = env.STUDIO_ACCESS_TOKEN) {
   return handleRequest(new Request('https://example.org/v1/ampcorex/pipelines', {
@@ -32,6 +31,8 @@ function mock(change = () => {}) {
       }
       assert.ok(url.startsWith('https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/f/ampcorex/config/credentials/'))
       assert.equal(options.headers.Authorization, 'Bearer windmill')
+      if (url.endsWith('/studio_sf_pipeline_id')) return Response.json('short')
+      if (url.endsWith('/studio_lf_pipeline_id')) return Response.json('long')
       return Response.json(url.split('/').pop())
     }
     assert.equal(url.hostname, 'sheets.googleapis.com')
@@ -67,4 +68,38 @@ test('reject partial or malformed LF data without exposing upstream errors', asy
     assert.equal(response.status, 502)
     assert.deepEqual(await response.json(), { error: 'Production data unavailable' })
   }
+})
+
+test('GitHub identity is signed, short-lived and restricted to the dashboard workflow GET', async () => {
+  const { generateKeyPairSync, sign } = await import('node:crypto')
+  const { audience } = await import('./dashboard-identity.mjs')
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const key = { ...publicKey.export({ format: 'jwk' }), use: 'sig', kid: 'test' }
+  const now = Math.floor(Date.now() / 1000)
+  const ref = 'refs/heads/feat/ampcorex-live-dashboard'
+  const repository = 'omarshagouri/Omar_Studio'
+  const claims = {
+    iss: 'https://token.actions.githubusercontent.com', aud: audience, repository, ref,
+    repository_id: '1462857800', repository_owner_id: '54631368', event_name: 'push',
+    sub: 'repo:' + repository + ':ref:' + ref, sha: 'a'.repeat(40), workflow_sha: 'a'.repeat(40),
+    workflow_ref: repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref,
+    iat: now, nbf: now - 10, exp: now + 300,
+  }
+  function jwt(changes) {
+    const data = [{ alg: 'RS256', kid: key.kid }, { ...claims, ...changes }]
+      .map(obj => Buffer.from(JSON.stringify(obj)).toString('base64url')).join('.')
+    return data + '.' + sign('sha256', Buffer.from(data), privateKey).toString('base64url')
+  }
+  const provider = (url, options) => url === 'https://token.actions.githubusercontent.com/.well-known/jwks'
+    ? Response.json({ keys: [key] }) : mock()(url, options)
+  const token = jwt({})
+  assert.equal((await call(provider, 'GET', token)).status, 200)
+  for (const changes of [{ aud: 'other' }, { ref: 'refs/heads/main' }, { exp: now - 1 },
+    { workflow_ref: 'other' }, { repository_id: '123' }, { event_name: 'pull_request' }]) {
+    assert.equal((await call(provider, 'GET', jwt(changes))).status, 401)
+  }
+  assert.equal((await call(provider, 'GET', token.slice(0, -10) + 'aaaa')).status, 401)
+  assert.equal((await call(provider, 'POST', token)).status, 401)
+  const meeting = new Request('https://example.org/v1/meeting-email-recipient', { headers: { Authorization: 'Bearer ' + token } })
+  assert.equal((await handleRequest(meeting, env, provider)).status, 401)
 })
