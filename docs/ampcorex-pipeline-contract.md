@@ -9,3 +9,9 @@ Return HTTP 200 and JSON:
 - Both source sheets must succeed before returning a snapshot; on partial failure return a non-2xx response, never a partial successful dataset. Enforce existing authentication before data access, return Cache-Control: private, no-store, no permissive CORS, no credentials or private Drive file IDs. Avoid logging row contents.
 - The client projects and validates all sixteen tabs, consolidates rows, preserves original display IDs, classifies status and calculates costs. The app uses a private native-only AsyncStorage snapshot and never reads or displays production data in web previews.
 - Source IDs are specified in the private development tracker. Implement server integration with existing read-only Google/Windmill authorization, no new infrastructure and no modifications to production scripts/schedules/rows.
+
+## Server bindings
+
+The existing Pages backend needs AMPCOREX_SF_ID and AMPCOREX_LF_ID from the private tracker, WM_WORKSPACE, a secret WM_TOKEN restricted to reading the three existing Windmill variables, and their paths in STUDIO_GOOGLE_CLIENT_ID_PATH, STUDIO_GOOGLE_CLIENT_SECRET_PATH and STUDIO_GOOGLE_REFRESH_TOKEN_PATH. Confirm paths against native_data.ts before deployment. Never use an administrator token. The adapter assumes individual Windmill variables. If the helper uses a different storage layout, reconcile it before release.
+
+The service exchanges the existing refresh token at Google and only requests Sheets values:batchGet. It validates the normalized headers at the verified source columns and rejects schema drift. No job or script is run. Before tagging, verify unauthorized access fails and compare the authenticated response with direct reads of both sources.

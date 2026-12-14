@@ -1,3 +1,4 @@
+import { pipelines } from './pipelines.mjs'
 import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { sealedRecipient } from './meeting-email.mjs'
@@ -192,6 +193,7 @@ async function analyze(request, env, fetchProvider, binding) {
 
 export async function handleRequest(request, env, fetchProvider = fetch) {
   const { pathname } = new URL(request.url)
+  if (pathname === '/v1/ampcorex/pipelines') return pipelines(request, isAuthorized(request, env.STUDIO_ACCESS_TOKEN), env, fetchProvider)
   if (request.method === 'GET' && pathname === '/health') return json({ ok: true, ...(env.AI && { meetingFallback: 'cloudflare' }),
     ...(meetingEmailRecipient(env) && { meetingEmail: true }) })
   if (!isAuthorized(request, env.STUDIO_ACCESS_TOKEN)) return json({ error: 'Unauthorized' }, 401)
