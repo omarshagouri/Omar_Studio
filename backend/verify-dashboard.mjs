@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { audience, verifyDashboardIdentity } from './dashboard-identity.mjs'
 import { decodePipelineSnapshot } from '../src/features/ampcorex/pipeline.ts'
 
@@ -16,7 +17,6 @@ if (!await verifyDashboardIdentity(value)) {
   console.log('Identity checks', {
     repository: claims.repository === repo, ownerId: claims.repository_owner_id === '54631368',
     repoId: claims.repository_id === '1462857800', ref: claims.ref === ref,
-    subject: claims.sub === 'repo:' + repo + ':ref:' + ref,
     immutableSubject: claims.sub === 'repo:' + immutable + ':ref:' + ref,
     audience: claims.aud === audience, workflow: claims.workflow_ref === expected.GITHUB_WORKFLOW_REF,
     commit: claims.workflow_sha === claims.sha, event: claims.event_name === 'push',

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { handleRequest } from './service.mjs'
@@ -81,7 +82,7 @@ test('GitHub identity is signed, short-lived and restricted to the dashboard wor
   const claims = {
     iss: 'https://token.actions.githubusercontent.com', aud: audience, repository, ref,
     repository_id: '1462857800', repository_owner_id: '54631368', event_name: 'push',
-    sub: 'repo:' + repository + ':ref:' + ref, sha: 'a'.repeat(40), workflow_sha: 'a'.repeat(40),
+    sub: 'repo:omarshagouri@54631368/Omar_Studio@1462857800:ref:' + ref, sha: 'a'.repeat(40), workflow_sha: 'a'.repeat(40),
     workflow_ref: repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref,
     iat: now, nbf: now - 10, exp: now + 300,
   }

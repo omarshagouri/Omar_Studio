@@ -19,7 +19,7 @@ export async function verifyDashboardIdentity(token, provider = fetch) {
     if (alg !== 'RS256' || typeof kid !== 'string' || !kid ||
         c.iss !== issuer || c.aud !== audience || c.repository !== repository ||
         c.repository_id !== '1462857800' || c.repository_owner_id !== '54631368' ||
-        c.ref !== ref || c.event_name !== 'push' || c.sub !== 'repo:' + repository + ':ref:' + ref ||
+        c.ref !== ref || c.event_name !== 'push' || c.sub !== 'repo:omarshagouri@54631368/Omar_Studio@1462857800:ref:' + ref ||
         c.workflow_ref !== repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref ||
         c.workflow_sha !== c.sha || !/^[a-f0-9]{40}$/.test(c.sha) ||
         ![c.iat, c.nbf, c.exp].every(Number.isInteger) || c.iat > now + 15 ||
