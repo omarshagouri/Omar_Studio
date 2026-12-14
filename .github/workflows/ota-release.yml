@@ -178,3 +178,20 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node ota/audit-release.mjs
+
+  sync-browser-preview:
+    needs: [release-gate, publish]
+    if: needs.publish.result == 'success' && startsWith(github.ref_name, 'ota-ios-release-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Request the verified release on the approved Pages branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run web-preview.yml --repo "$GITHUB_REPOSITORY" --ref feat/studio-five-modules
+          echo '[Follow preview deployment and public browser checks](https://github.com/omarshagouri/Omar_Studio/actions/workflows/web-preview.yml)' >> "$GITHUB_STEP_SUMMARY"
