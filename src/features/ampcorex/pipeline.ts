@@ -123,10 +123,11 @@ export function consolidatePipelines(tabs: PipelineTab[]): PipelineResult {
     for (const tab of observedTabs) if (rows.filter(row => row.tab === tab).length > 1) issues.push('Duplicate rows in ' + tab)
     const missing = pipelineTabs.slice(0, latest.index).filter(tab => !observedTabs.includes(tab))
     if (missing.length) issues.push('Missing earlier records: ' + missing.join(', '))
-    const status = statusNames[normalize(latest.rawStatus)] ?? (trim(latest.rawStatus) || 'Unknown')
-    if (!statusNames[normalize(latest.rawStatus)]) issues.push('Unknown status: ' + status)
+    const knownStatus = Object.hasOwn(statusNames, normalize(latest.rawStatus))
+    const status = knownStatus ? statusNames[normalize(latest.rawStatus)] : (trim(latest.rawStatus) || 'Unknown')
+    if (!knownStatus) issues.push('Unknown status: ' + status)
     if (status === 'Not good') issues.push('Marked Not good')
-    const indicatedStage = statusStage[status]
+    const indicatedStage = Object.hasOwn(statusStage, status) ? statusStage[status] : undefined
     if (indicatedStage !== undefined && indicatedStage !== latest.index) {
       issues.push(indicatedStage > latest.index ? 'Status indicates a later stage without a matching downstream record' : 'Status is behind the latest recorded stage')
     }
@@ -166,4 +167,47 @@ export function summarizePipeline(records: PipelineRecord[]) {
     published: records.filter(x => x.state === 'published').length,
     needsReview: records.filter(x => x.state === 'review').length,
   }
+}
+
+// Only dashboard columns may be cached or consumed by the app.
+export function decodePipelineSnapshot(value: unknown): PipelineSnapshot {
+  if (!value || typeof value !== 'object') throw new Error('Invalid pipeline response.')
+  const candidate = value as Partial<PipelineSnapshot>
+  if (typeof candidate.syncedAt !== 'string' || !Number.isFinite(Date.parse(candidate.syncedAt)) ||
+      !Array.isArray(candidate.tabs) || candidate.tabs.length !== 16) {
+    throw new Error('The backend did not return both complete production pipelines.')
+  }
+  const seen = new Set<string>()
+  const tabs = candidate.tabs.map(source => {
+    if (!source || !['SF', 'LF'].includes(source.format) || !pipelineTabs.includes(source.tab) ||
+        !Array.isArray(source.rows) || !source.rows.length || source.rows.length > 10000 ||
+        !source.rows.every(row => Array.isArray(row) && row.length <= 200)) {
+      throw new Error('Invalid pipeline tab data.')
+    }
+    const key = source.format + ':' + source.tab
+    if (seen.has(key)) throw new Error('Duplicate pipeline source tab.')
+    seen.add(key)
+    const headers = source.rows[0].map(normalize)
+    const indexes = [
+      headers.indexOf('id'),
+      headers.findIndex(h => h === 'title' || h === 'topic'),
+      headers.indexOf('date'), headers.indexOf('score'),
+      headers.findIndex(h => h === 'status' || (source.format === 'LF' && source.tab === 'Thumbnail' && h === 'assembled')),
+      headers.indexOf('cost usd'),
+    ]
+    if (indexes.some(i => i < 0)) throw new Error('Missing dashboard columns: ' + key)
+    return { format: source.format, tab: source.tab,
+      rows: [['ID', 'Title', 'Date', 'Score', 'Status', 'Cost usd'],
+        ...source.rows.slice(1).map(row => indexes.map(i => {
+          const cell: unknown = row[i]
+          return typeof cell === 'string' || typeof cell === 'number' ? cell : null
+        }))] }
+  })
+  return { syncedAt: new Date(candidate.syncedAt).toISOString(), tabs }
+}
+
+export const pipelineStaleMs = 5 * 60 * 1000
+export function isPipelineStale(syncedAt: string, now = Date.now()) {
+  const time = Date.parse(syncedAt)
+  return !Number.isFinite(time) || time > now + 60000 || now - time >= pipelineStaleMs
 }

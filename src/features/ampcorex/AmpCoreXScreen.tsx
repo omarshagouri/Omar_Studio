@@ -1,107 +1,113 @@
-import { type ComponentRef, useRef, useState } from 'react'
-import { Alert, type ScrollView } from 'react-native'
-import { Action, Card, Label, Screen } from '../../ui/components'
+import { useMemo, useState } from 'react'
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Action, Card, Label } from '../../ui/components'
 import { Choice, ErrorText, Field } from '../../ui/Fields'
-import { addFollowUps, filterProduction, makeId, stages, type ProductionItem, type ProductionStage } from '../../workspace/model'
-import { useWorkspace } from '../../workspace/Workspace'
+import { useStudioTheme, spacing } from '../../ui/theme'
+import { consolidatePipelines, filterPipeline, pipelineStages, pipelineTabs, summarizePipeline, type PipelineFilter, type PipelineFormat, type PipelineRecord } from './pipeline'
+import { usePipelineDashboard } from './usePipelineDashboard'
+import { LocalPlanner } from './LocalPlanner'
 
-export function AmpCoreXScreen() {
-  const { data, change, ready, error: storageError } = useWorkspace()
-  const [title, setTitle] = useState('')
-  const [format, setFormat] = useState<ProductionItem['format']>('LF')
-  const [stage, setStage] = useState<ProductionStage>('Idea')
-  const [next, setNext] = useState('')
-  const [query, setQuery] = useState('')
-  const [formatFilter, setFormatFilter] = useState<'all' | ProductionItem['format']>('all')
-  const [editing, setEditing] = useState<string | null>(null)
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState(false)
-  const locked = useRef(false)
-  const scroll = useRef<ComponentRef<typeof ScrollView>>(null)
-  const visible = filterProduction(data.production, formatFilter, query)
-
-  function reset() {
-    setEditing(null)
-    setTitle('')
-    setStage('Idea')
-    setNext('')
-  }
-
-  async function save() {
-    if (!ready || locked.current) return
-    if (!title.trim()) { setError('Enter a production item title.'); return }
-    locked.current = true
-    setBusy(true)
-    setError('')
-    setMessage('')
-    const saved = await change(data => {
-      const fields = { title: title.trim(), format, stage, next: next.trim() }
-      return {
-        ...data,
-        production: editing
-          ? data.production.map(item => item.id === editing ? { ...item, ...fields } : item)
-          : [{ ...fields, id: makeId() }, ...data.production],
-      }
-    })
-    if (saved) reset()
-    locked.current = false
-    setBusy(false)
-  }
-
-  function edit(item: ProductionItem) {
-    setEditing(item.id)
-    setTitle(item.title)
-    setFormat(item.format)
-    setStage(item.stage)
-    setNext(item.next)
-    setMessage('')
-    scroll.current?.scrollTo({ y: 0 })
-  }
-
-  async function handOff(item: ProductionItem) {
-    const saved = await change(data => addFollowUps(data, 'AmpCoreX ' + item.id, [item.next]))
-    if (saved) setMessage('The next action is in Secretary.')
-  }
-
-  return <Screen scrollRef={scroll}>
-    <Label variant="title">AmpCoreX Control Center</Label>
-    <Card>
-      <Label variant="heading">Production overview</Label>
-      <Field label="Search title, stage or next action" value={query} onChange={setQuery} />
-      <Choice label="Filter formats" choices={['all', 'LF', 'SF']} value={formatFilter} onChange={setFormatFilter} />
-      <Label>{visible.filter(item => item.format === 'LF').length} long-form · {visible.filter(item => item.format === 'SF').length} short-form</Label>
-      {stages.map(value => {
-        const count = visible.filter(item => item.stage === value).length
-        return count ? <Label key={value} tone="muted">{value} · {count}</Label> : null
+const brand = { navy: '#0A1628', teal: '#00D4AA', white: '#FFFFFF', slate: '#8CA0B8', orange: '#FF7A3C' }
+const filters = ['All', 'Active', 'Waiting', 'Completed', 'Published', 'Needs review'] as const
+const filterMap: Record<typeof filters[number], PipelineFilter> = { All: 'all', Active: 'active', Waiting: 'waiting', Completed: 'completed', Published: 'published', 'Needs review': 'review' }
+const formats = ['All', 'Short-form', 'Long-form'] as const
+const formatMap: Record<typeof formats[number], PipelineFormat | 'all'> = { All: 'all', 'Short-form': 'SF', 'Long-form': 'LF' }
+function VideoCard({ record }: { record: PipelineRecord }) {
+  const { colors, isDark } = useStudioTheme()
+  const problem = record.state === 'review'
+  return <Card>
+    <View style={styles.line}>
+      <Text style={[styles.badge, { color: brand.navy, backgroundColor: brand.teal }]}>{record.format}</Text>
+      <Label variant="caption" tone="muted">{record.id}</Label>
+      <Label variant="caption" tone={problem ? 'danger' : 'accent'}>{record.status}</Label>
+    </View>
+    <Label variant="heading">{record.title}</Label>
+    <Label>Stage: {pipelineStages[record.stageIndex]}</Label>
+    <View accessibilityLabel={'Production progress: ' + record.observedTabs.length + ' of 8 recorded stages'} style={styles.progress}>
+      {pipelineStages.map((stage, index) => {
+        const seen = record.observedTabs.includes(pipelineTabs[index])
+        const latest = index === record.stageIndex
+        const color = latest && problem ? brand.orange : latest && record.state === 'waiting' ? brand.slate :
+          seen ? (isDark ? brand.teal : '#087E68') : colors.border
+        return <View key={stage} style={[styles.segment, { backgroundColor: color }]} />
       })}
-    </Card>
-    <Card>
-      <Label variant="heading">{editing ? 'Edit production item' : 'Add production item'}</Label>
-      <Field label="Title or video ID" value={title} onChange={setTitle} editable={!busy} />
-      <Choice label="Format" choices={['LF', 'SF']} value={format} onChange={setFormat} />
-      <Choice label="Stage" choices={stages} value={stage} onChange={setStage} />
-      <Field label="Next action" value={next} onChange={setNext} editable={!busy} />
-      <Action title={editing ? 'Save production changes' : 'Add item'} icon="checkmark-outline" disabled={busy || !ready} onPress={() => void save()} />
-      {editing && <Action title="Cancel edit" icon="close-outline" disabled={busy} onPress={reset} />}
-      <ErrorText message={error || storageError} />
-      {message ? <Label tone="muted">{message}</Label> : null}
-    </Card>
-    {!visible.length && <Label tone="muted">{data.production.length ? 'No matching production items.' : 'No production items yet.'}</Label>}
-    {visible.map(item => <Card key={item.id}>
-      <Label variant="caption" tone="accent">{item.format} · {item.stage}</Label>
-      <Label variant="heading">{item.title}</Label>
-      {item.next ? <Label>{item.next}</Label> : null}
-      <Action title="Edit production item" icon="create-outline" disabled={busy} onPress={() => edit(item)} />
-      {item.next ? <Action title="Add action to Secretary" icon="checkmark-outline" disabled={busy} onPress={() => void handOff(item)} /> : null}
-      <Action title="Remove local item" icon="trash-outline" disabled={busy} onPress={() => Alert.alert(
-        'Remove this item?', 'The local production item will be removed.', [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Remove', style: 'destructive', onPress: () => void change(data => ({
-            ...data, production: data.production.filter(entry => entry.id !== item.id),
-          })) },
-        ],
-      )} />
-    </Card>)}
-  </Screen>
+    </View>
+    <Label variant="caption" tone="muted">{record.observedTabs.length}/8 recorded stages · {record.date ?? 'Date unavailable'}</Label>
+    <View style={styles.line}>
+      <Label>Score: {record.score ?? 'Unavailable'}</Label>
+      <Label>Cost: {record.costUsd === null ? 'Unavailable' : '$' + record.costUsd.toFixed(8).replace(/0+$/, '').replace(/\.$/, '')}</Label>
+    </View>
+    <Label>Next: {record.nextAction}</Label>
+    {record.issues.map(issue => <Label key={issue} variant="caption" tone="danger">{issue}</Label>)}
+  </Card>
 }
+export function AmpCoreXScreen() {
+  const { colors } = useStudioTheme()
+  const [planner, setPlanner] = useState(false)
+  const [format, setFormat] = useState<typeof formats[number]>('All')
+  const [filter, setFilter] = useState<typeof filters[number]>('All')
+  const [query, setQuery] = useState('')
+  const live = usePipelineDashboard(!planner)
+  const result = useMemo(() => live.snapshot ? consolidatePipelines(live.snapshot.tabs) : null, [live.snapshot])
+  const records = result?.records ?? []
+  const formatRecords = filterPipeline(records, formatMap[format], 'all', '')
+  const summary = summarizePipeline(formatRecords)
+  const visible = filterPipeline(records, formatMap[format], filterMap[filter], query)
+  if (planner) return <LocalPlanner onBack={() => setPlanner(false)} />
+  const status = !live.available ? 'Private iPhone only' : live.connectionStatus === 'loading' ? 'Restoring connection' :
+    !live.connected ? 'Saved connection unavailable' : live.refreshing ? 'Synchronizing' :
+    live.error ? (live.snapshot ? 'Refresh failed · cached data' : 'Connection failed') :
+    live.stale ? 'Cached data · stale' : live.snapshot ? 'Connected' : 'Awaiting synchronization'
+  return <ScrollView style={{ backgroundColor: colors.background }}
+    contentContainerStyle={styles.screen} contentInsetAdjustmentBehavior="automatic"
+    refreshControl={<RefreshControl refreshing={live.refreshing} onRefresh={live.refresh} tintColor={colors.accent} />}>
+    <View style={styles.hero}>
+      <Text style={styles.heroTitle} accessibilityRole="header">AmpCoreX</Text>
+      <Text style={styles.heroSubtitle}>Production Dashboard</Text>
+      <View style={styles.line}>
+        <View style={[styles.dot, { backgroundColor: live.snapshot && !live.stale && !live.error ? brand.teal : brand.orange }]} />
+        <Text style={styles.heroStatus}>{status}</Text>
+      </View>
+      <Text style={styles.heroStatus}>Last successful sync: {live.snapshot ? new Date(live.snapshot.syncedAt).toLocaleString() : 'Not synchronized'}</Text>
+    </View>
+    <Action title={live.refreshing ? 'Refreshing…' : 'Refresh production'} icon="refresh-outline" disabled={!live.connected || live.refreshing} onPress={live.refresh} />
+    <ErrorText message={live.error} />
+    {!live.connected && <Label tone="muted">{!live.available ? 'Production data is never displayed in public previews.' : 'Uses your existing saved backend connection. Check Settings if the connection is unavailable.'}</Label>}
+    {live.stale && <Label tone="danger">Showing the last successful snapshot, not current production status.</Label>}
+    <Card>
+      <Choice label="Production format" choices={formats} value={format} onChange={setFormat} />
+      <View style={styles.metrics}>
+        {([['In production', summary.inProduction], ['Waiting', summary.waiting], ['Ready for review', summary.readyForReview], ['Published', summary.published]] as const).map(([name, value]) =>
+          <View key={name} style={[styles.metric, { borderColor: colors.border, backgroundColor: colors.background }]}>
+            <Text style={[styles.metricValue, { color: colors.text }]}>{result ? value : '—'}</Text>
+            <Label variant="caption" tone="muted">{name}</Label>
+          </View>)}
+      </View>
+      <Choice label="Production status" choices={filters} value={filter} onChange={setFilter} />
+      <Field label="Search video ID, title or topic" value={query} onChange={setQuery} />
+      {result && <Label variant="caption" tone="muted">{visible.length} of {formatRecords.length} videos · {summary.needsReview} require review</Label>}
+    </Card>
+    {!!result?.warnings.length && <Card><Label variant="heading" tone="danger">Source warnings</Label>
+      {result.warnings.map((warning, index) => <Label key={index} variant="caption" tone="danger">{warning}</Label>)}
+    </Card>}
+    {visible.map(record => <VideoCard key={record.key} record={record} />)}
+    {result && !visible.length && <Label tone="muted">No matching production videos.</Label>}
+    {!result && <Label tone="muted">No verified production snapshot is available yet.</Label>}
+    <Action title="Open local planning records" icon="document-text-outline" onPress={() => setPlanner(true)} />
+  </ScrollView>
+}
+const styles = StyleSheet.create({
+  screen: { padding: spacing.lg, gap: spacing.md, width: '100%', maxWidth: 600, alignSelf: 'center' },
+  hero: { padding: spacing.lg, gap: 8, borderRadius: 24, backgroundColor: brand.navy },
+  heroTitle: { color: brand.teal, fontSize: 32, fontWeight: '700' },
+  heroSubtitle: { color: brand.white, fontSize: 20, fontWeight: '600' },
+  heroStatus: { color: brand.slate, fontSize: 14, flexShrink: 1 },
+  line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  badge: { fontSize: 13, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  metric: { flexBasis: '45%', flexGrow: 1, minHeight: 70, padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12 },
+  metricValue: { fontSize: 26, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  progress: { flexDirection: 'row', gap: 4 },
+  segment: { flex: 1, height: 8, borderRadius: 4 },
+})

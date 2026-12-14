@@ -1,0 +1,36 @@
+name: Validate AmpCoreX dashboard
+on:
+  push:
+    branches: [feat/ampcorex-live-dashboard]
+permissions:
+  contents: read
+concurrency:
+  group: ampcorex-dashboard-validation
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: '1'
+      OMAR_REQUIRE_OTA: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_OFFLINE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm test && node --test backend/*.test.mjs
+      - run: npx --no-install expo install --check
+      - name: Verify frozen runtime and export
+        shell: bash
+        run: |
+          node ota/check-certificate.mjs
+          runtime="$(npx --no-install expo-updates runtimeversion:resolve --platform ios --workflow managed | node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).runtimeVersion)')"
+          test "$runtime" = "93a65d7bc98fe0b1741473b273b422631cab7000"
+          npx --no-install expo export --platform ios --output-dir "$RUNNER_TEMP/ampcorex-validation"

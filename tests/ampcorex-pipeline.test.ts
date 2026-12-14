@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { consolidatePipelines, filterPipeline, pipelineKey, pipelineTabs, summarizePipeline, type PipelineTab, type PipelineFormat, type PipelineTabName } from '../src/features/ampcorex/pipeline.ts'
+import { consolidatePipelines, decodePipelineSnapshot, isPipelineStale, filterPipeline, pipelineKey, pipelineTabs, summarizePipeline, type PipelineTab, type PipelineFormat, type PipelineTabName } from '../src/features/ampcorex/pipeline.ts'
 
 function tab(format: PipelineFormat, name: PipelineTabName, rows: unknown[][]): PipelineTab {
   return { format, tab: name, rows: [['ID', name === 'Scored' ? 'Topic' : 'Title', 'Date', 'Score', format === 'LF' && name === 'Thumbnail' ? 'Assembled' : 'Status', 'ignored', 'Cost usd'], ...rows.map(r => [...r.slice(0, 5), '', r[5]])] }
@@ -63,4 +63,24 @@ test('normalizes Google Sheets serial dates and rejects invalid numeric costs', 
   const [record] = consolidatePipelines([tab('SF', 'Scored', [['AX-096-SF', 'Title', 46366, 77, 'Scored', 'bad']])]).records
   assert.equal(record.date, '2026-12-10')
   assert.equal(record.costUsd, null)
+})
+
+test('validates full snapshots and strips unrelated source columns before caching', () => {
+  const tabs = (['SF', 'LF'] as const).flatMap(format => pipelineTabs.map(name => tab(format, name, [row(format === 'SF' ? 'AX-096-SF' : 'AX-LF-011', 'Wait')])))
+  tabs[0].rows[1][5] = 'private extra field'
+  const input = { syncedAt: '2026-12-14T10:00:00Z', tabs }
+  const snapshot = decodePipelineSnapshot(input)
+  assert.equal(snapshot.tabs.length, 16)
+  assert.equal(snapshot.tabs[0].rows[1].length, 6)
+  assert.ok(!JSON.stringify(snapshot).includes('private extra field'))
+  assert.throws(() => decodePipelineSnapshot({ ...input, tabs: tabs.slice(1) }))
+  assert.throws(() => decodePipelineSnapshot({ ...input, tabs: [...tabs.slice(1), tabs[1]] }))
+  assert.throws(() => decodePipelineSnapshot({ ...input, syncedAt: 'invalid' }))
+  assert.ok(!isPipelineStale(snapshot.syncedAt, Date.parse(snapshot.syncedAt) + 1000))
+  assert.ok(isPipelineStale(snapshot.syncedAt, Date.parse(snapshot.syncedAt) + 300000))
+})
+test('prototype-like unexpected statuses are review records', () => {
+  for (const status of ['constructor', 'toString', '__proto__']) {
+    assert.equal(consolidatePipelines([tab('SF', 'Scored', [row('AX-096-SF', status)])]).records[0].state, 'review')
+  }
 })
