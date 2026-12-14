@@ -9,18 +9,19 @@ permissions:
 jobs:
   inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          fetch-depth: 2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version-file: .nvmrc
       - name: Verify short-lived workflow authorization
         run: node backend/verify-dashboard.mjs --identity-only
       - name: Check existing production bindings without reading secret values
-        if: always()
+        id: before
         env:
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -38,7 +39,7 @@ jobs:
           for (const key of ['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN']) {
             console.log(key, config.env_vars?.[key] ? 'bound' : 'missing')
           }
-          console.log('AI binding present', Boolean(config.ai))
+          if (!config.env_vars?.STUDIO_ACCESS_TOKEN || !config.env_vars?.OPENAI_API_KEY) throw Error('Missing existing credentials')
           if (result.subdomain !== 'ampcorex-omar-api.pages.dev') throw Error('Unexpected Pages subdomain')
           console.log('Production deployment ID', result.canonical_deployment?.id)
           for (const path of ['/health','/v1/ampcorex/pipelines']) {
@@ -47,12 +48,45 @@ jobs:
             if (path === '/health') {
               const value = await r.json()
               console.log('Health, fallback, email', value.ok === true, value.meetingFallback === 'cloudflare', value.meetingEmail === true)
-              if (!r.ok || !value.ok) throw Error('Health check failed')
+              if (!r.ok || !value.ok || value.meetingFallback !== "cloudflare" || !value.meetingEmail) throw Error('Health check failed')
             }
             if (path !== '/health' && r.status !== 401) throw Error('Expected unauthorized denial')
           }
           if (config.env_vars?.WM_TOKEN?.type !== 'secret_text') {
             throw Error('Incomplete dashboard bindings')
+          }
+          JS
+      - name: Deploy approved backend to existing production only
+        if: github.event.before == '54187794990622c20fc443aa3ea554fdb0b90837' && github.run_attempt == '1'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SOURCE: '54187794990622c20fc443aa3ea554fdb0b90837'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git archive "$SOURCE" backend | tar -x -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/backend"
+          node --test ./*.test.mjs
+          npx --yes wrangler@4.173.1 pages deploy public --project-name ampcorex-omar-api --branch production --commit-hash "$SOURCE"
+      - name: Confirm canonical deployment and private routes
+        env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const url = 'https://api.cloudflare.com/client/v4/accounts/' + process.env.ACCOUNT + '/pages/projects/ampcorex-omar-api'
+          const {result} = await (await fetch(url, {redirect:'error', headers:{authorization:'Bearer ' + process.env.TOKEN}})).json()
+          const d = result.canonical_deployment
+          console.log('Canonical deployment', d.id, d.deployment_trigger.metadata.commit_hash)
+          if (d.latest_stage.status !== 'success') throw Error('Deployment not ready')
+          const vars = result.deployment_configs.production.env_vars
+          if (!['WM_TOKEN','OPENAI_API_KEY','STUDIO_ACCESS_TOKEN'].every(k => vars[k])) throw Error('Binding missing')
+          const get = path => fetch('https://ampcorex-omar-api.pages.dev' + path, {redirect:'error'})
+          const h = await (await get('/health')).json()
+          if (!h.ok || !h.meetingEmail || h.meetingFallback !== 'cloudflare') throw Error('Health regression')
+          for (const path of ['/v1/meeting-email-recipient','/v1/ampcorex/pipelines']) {
+            if ((await get(path)).status !== 401) throw Error('Private route exposed')
           }
           JS
       - name: Verify live dashboard

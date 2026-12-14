@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { audience, verifyDashboardIdentity } from './dashboard-identity.mjs'
 import { decodePipelineSnapshot } from '../src/features/ampcorex/pipeline.ts'
@@ -35,4 +36,5 @@ if (!process.argv.includes('--identity-only')) {
   const { tabs } = decodePipelineSnapshot(raw)
   if (raw.tabs.some(t => t.rows.some(row => row.length !== 6))) throw Error('Unexpected source columns')
   console.log('Validated dashboard tabs', tabs.length)
+  console.log('Snapshot SHA256', createHash('sha256').update(JSON.stringify(raw.tabs.map(t => [t.format, t.tab, t.rows]))).digest('hex'))
 }
