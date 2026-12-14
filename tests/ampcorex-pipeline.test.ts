@@ -139,3 +139,15 @@ test('analytics honors selected format and treats invalid or excluded records co
   assert.equal(a.cost.totalUsd, null)
   assert.equal(a.formats[1].records, 0)
 })
+
+test('dashboard drill-down selects actual stage and excludes published when requested', () => {
+  const records = consolidatePipelines([
+    ...through('SF', 'AX-093-SF', 7, 'Done', 1),
+    ...through('SF', 'AX-094-SF', 7, 'Published', 1),
+    ...through('LF', 'AX-LF-012', 0, 'Wait', 0),
+  ]).records
+  assert.deepEqual(filterPipeline(records, 'all', 'all', '', 'Covered', true).map(r => r.id), ['AX-093-SF'])
+  assert.equal(filterPipeline(records, 'all', 'all', '', 'Covered').length, 2)
+  assert.equal(filterPipeline(records, 'LF', 'waiting', '012', 'Scored', true).length, 1)
+  assert.equal(filterPipeline(records, 'SF', 'published', '', 'Covered', true).length, 0)
+})

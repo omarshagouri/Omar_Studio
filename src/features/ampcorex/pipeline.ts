@@ -153,10 +153,11 @@ export function consolidatePipelines(tabs: PipelineTab[]): PipelineResult {
   records.sort((a, b) => priority[a.state] - priority[b.state] || b.stageIndex - a.stageIndex || (b.date ?? '').localeCompare(a.date ?? '') || a.key.localeCompare(b.key))
   return { records, warnings }
 }
-export function filterPipeline(records: PipelineRecord[], format: PipelineFormat | 'all', state: PipelineFilter, query: string) {
+export function filterPipeline(records: PipelineRecord[], format: PipelineFormat | 'all', state: PipelineFilter, query: string, stage: PipelineTabName | 'all' = 'all', unpublished = false) {
   const terms = normalize(query).split(' ').filter(Boolean)
   return records.filter(record => (format === 'all' || record.format === format) &&
     (state === 'all' || record.state === state) &&
+    (stage === 'all' || record.stage === stage) && (!unpublished || record.state !== 'published') &&
     terms.every(term => normalize([record.id, record.title, record.key].join(' ')).includes(term)))
 }
 export function summarizePipeline(records: PipelineRecord[]) {
