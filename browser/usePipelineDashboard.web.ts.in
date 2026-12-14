@@ -1,0 +1,18 @@
+import { pipelineTabs } from './pipeline'
+const examples = [
+  ['SF', 'AX-9001-SF', 'How winter changes EV range', 4, 'Thumbnail'],
+  ['LF', 'AX-LF-9002', 'A guide to home charging', 0, 'Wait'],
+  ['SF', 'AX-9003-SF', 'What happens during fast charging?', 7, 'Done'],
+  ['LF', 'AX-LF-9004', 'The second life of a battery', 7, 'Published'],
+]
+const tabs = ['SF', 'LF'].flatMap(format => pipelineTabs.map((tab, index) => ({
+  format, tab, rows: [
+    ['ID', 'Title', 'Date', 'Score', 'Status', 'Cost usd'],
+    ...examples.filter(([kind,,, stage]) => format === kind && index <= stage)
+      .map(([, id, title, stage, status]) => [id, title, null, 85, index === stage ? status : tab, (index + 1) * 0.05]),
+  ],
+})))
+const snapshot = { tabs }
+export function usePipelineDashboard() {
+  return { snapshot, available: false, connected: false, refreshing: false, stale: false, error: '', refresh() {} }
+}

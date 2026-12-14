@@ -1,0 +1,10 @@
+import { Card, Label } from '../../ui/components'
+import config from '../../../app.json'
+export function UpdateProvider({ children }) { return children }
+export function UpdatesCard() {
+  return <Card>
+    <Label variant="heading">Web preview</Label>
+    <Label>App version v{config.expo.version}</Label>
+    <Label tone="muted">This preview follows signed iPhone releases.</Label>
+  </Card>
+}

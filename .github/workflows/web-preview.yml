@@ -1,12 +1,13 @@
-name: Deploy browser previews
-
+name: Deploy browser preview
 on:
   push:
-    branches: [feat/ios-app-foundation, feat/studio-five-modules]
+    branches: [feat/studio-five-modules]
+    paths: ['browser/**', '.github/workflows/web-preview.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: omar-studio-browser-preview
@@ -14,83 +15,60 @@ concurrency:
 
 jobs:
   build:
-    permissions:
-      contents: read
-      pages: read
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      EXPO_NO_TELEMETRY: '1'
+    timeout-minutes: 15
     outputs:
-      foundation_revision: ${{ steps.foundation.outputs.revision }}
-      candidate_revision: ${{ steps.candidate.outputs.revision }}
-
+      revision: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
     steps:
-      - name: Check out the foundation
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
-          ref: refs/heads/feat/ios-app-foundation
-          path: foundation
           persist-credentials: false
-      - name: Check out the five-module candidate
-        uses: actions/checkout@v6
+          path: adapter
+      - name: Find the most recent verified production release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/ota-release.yml/runs?event=push&per_page=100")
+          for id in $(jq -r '.workflow_runs[] | select(.head_branch | test("^ota-ios-release-v[0-9]+[.][0-9]+[.][0-9]+$")) | .id' <<< "$runs"); do
+            jobs=$(gh api "$api/runs/$id/jobs")
+            if jq -e '.jobs[] | select(.name=="publish" and .conclusion=="success") | .steps[] | select(.name=="Verify the production manifest and assets" and .conclusion=="success")' <<< "$jobs" >/dev/null; then
+              jq -r --argjson id "$id" '.workflow_runs[] | select(.id==$id) | "sha=\(.head_sha)\nversion=\(.head_branch|ltrimstr("ota-ios-release-v"))"' <<< "$runs" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo 'No verified production release found'
+          exit 1
+      - uses: actions/checkout@v6
         with:
-          ref: ${{ github.ref_name == 'feat/studio-five-modules' && github.sha || 'refs/heads/feat/studio-five-modules' }}
-          path: candidate
+          ref: ${{ steps.release.outputs.sha }}
           persist-credentials: false
+          path: app
       - uses: actions/setup-node@v6
         with:
-          node-version-file: foundation/.nvmrc
-          cache: npm
-          cache-dependency-path: |
-            foundation/package-lock.json
-            candidate/package-lock.json
-      - uses: actions/configure-pages@v5
-      - name: Export the foundation
-        id: foundation
-        working-directory: foundation
+          node-version-file: app/.nvmrc
+          package-manager-cache: false
+      - name: Export isolated web copy and test both URLs
+        working-directory: app
         env:
-          OMAR_WEB_BASE_PATH: ''
+          VERSION: ${{ steps.release.outputs.version }}
+          REVISION: ${{ steps.release.outputs.sha }}
         run: |
-          npm ci
-          npm run build:web
-          test -s dist/web/index.html
-          revision=$(git rev-parse HEAD)
-          printf '%s\n' "$revision" > dist/web/revision.txt
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - name: Verify and export the five-module candidate
-        id: candidate
-        working-directory: candidate
-        env:
-          OMAR_WEB_BASE_PATH: /preview
-        run: |
-          npm ci
-          npm run typecheck
-          npm run lint
-          npm test
-          node --test backend/*.test.mjs
-          npm run build:web
-          test -s dist/web/index.html
-          revision=$(git rev-parse HEAD)
-          printf '%s\n' "$revision" > dist/web/revision.txt
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - name: Publish both exports in one artifact
-        run: |
-          test ! -e foundation/dist/web/preview
-          cp candidate/dist/web/favicon.ico foundation/dist/web/favicon.ico
-          mv candidate/dist/web foundation/dist/web/preview
-      - name: Test both paths in the assembled Pages artifact
-        working-directory: candidate
-        env:
-          OMAR_PAGE_PAIR: '1'
-          OMAR_PAGES_DIR: ../foundation/dist/web
-        run: |
-          npx playwright install --with-deps chromium
-          npm run test:browser
+          set -euo pipefail
+          npm ci --no-audit
+          npm install --no-save --no-audit react-dom@19.3.0 react-native-web@0.21.4 @expo/metro-runtime@58.0.17 playwright@1.65.1
+          bash ../adapter/browser/build.sh "$VERSION" "$REVISION"
+          cp ../adapter/browser/check.mjs .
+          python3 -m http.server 8743 --bind 127.0.0.1 -d site &
+          server=$!
+          trap 'kill "$server"' EXIT
+          CHROME="$(which google-chrome)" node check.mjs http://127.0.0.1:8743 "$VERSION"
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: foundation/dist/web
-
+          path: app/site
   deploy:
     needs: build
     runs-on: ubuntu-latest
@@ -105,47 +83,29 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-      - name: Verify both public URLs and revisions
-        env:
-          PAGE_URL: https://omar.ampcorex.com/
-          FOUNDATION_REVISION: ${{ needs.build.outputs.foundation_revision }}
-          CANDIDATE_REVISION: ${{ needs.build.outputs.candidate_revision }}
-        run: |
-          origin=$(printf '%s' "$PAGE_URL" | cut -d / -f 1-3)
-
-          verify() {
-            local url="$1" expected="$2" revision='' script=''
-            for attempt in {1..12}; do
-              revision=$(curl -fsSL --max-time 10 "${url}revision.txt?commit=$expected" || true)
-              if [ "$revision" = "$expected" ]; then
-                break
-              fi
-              sleep 5
-            done
-            test "$revision" = "$expected"
-            curl -fsSL --max-time 20 "$url" --output "$RUNNER_TEMP/preview.html"
-            script=$(grep -oE 'src="[^"]*/_expo/static/js/web/[^"]+\.js"' "$RUNNER_TEMP/preview.html" | head -1 | cut -d '"' -f2)
-            test -n "$script"
-            curl -fsSL --max-time 20 "$origin$script" --output "$RUNNER_TEMP/preview.js"
-            test -s "$RUNNER_TEMP/preview.js"
-          }
-
-          root="${PAGE_URL%/}/"
-          verify "$root" "$FOUNDATION_REVISION"
-          verify "${root}preview/" "$CANDIDATE_REVISION"
-          printf '[Foundation release](%s)\n[Five-module preview](%spreview/)\n' "$root" "$root" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
-          cache: npm
-      - name: Verify both deployed applications in Chromium
+          package-manager-cache: false
+      - name: Confirm the public revision and test deployed screens
         env:
-          OMAR_PAGE_PAIR: '1'
-          OMAR_WEB_TEST_ORIGIN: https://omar.ampcorex.com
+          VERSION: ${{ needs.build.outputs.version }}
+          REVISION: ${{ needs.build.outputs.revision }}
         run: |
-          npm ci
-          npx playwright install --with-deps chromium
-          npm run test:browser
+          set -euo pipefail
+          origin=https://omar.ampcorex.com
+          for path in / /preview/; do
+            for attempt in {1..15}; do
+              actual=$(curl -fsSL --max-time 10 "$origin${path}revision.txt?commit=$REVISION" || true)
+              if [ "$actual" = "$REVISION" ]; then break; fi
+              sleep 5
+            done
+            test "$actual" = "$REVISION"
+          done
+          cp browser/check.mjs "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-audit playwright@1.65.1
+          CHROME="$(which google-chrome)" node check.mjs "$origin" "$VERSION"
