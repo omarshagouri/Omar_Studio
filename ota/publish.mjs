@@ -12,7 +12,7 @@ function required(name, value) {
   return value
 }
 
-export async function publish({ kind, runtime, exportDirectory, key, certificate, put, now = new Date() }) {
+export async function publish({ kind, runtime, exportDirectory, appVersion, key, certificate, put, now = new Date() }) {
   if (!/^[a-f0-9]{40}$/.test(runtime)) throw new Error('Expected an iOS fingerprint runtime')
   const cert = new X509Certificate(certificate)
   const keyId = createHash('sha256').update(certificate).digest('hex')
@@ -26,6 +26,7 @@ export async function publish({ kind, runtime, exportDirectory, key, certificate
   if (kind === 'rollback') {
     payload = { type: 'rollBackToEmbedded', parameters: { commitTime: now.toISOString() } }
   } else if (kind === 'update') {
+    required('the OTA app version', appVersion)
     const root = resolve(exportDirectory)
     const metadata = JSON.parse(await readFile(resolve(root, 'metadata.json'), 'utf8'))
     const ios = metadata.fileMetadata.ios
@@ -59,7 +60,7 @@ export async function publish({ kind, runtime, exportDirectory, key, certificate
       runtimeVersion: runtime,
       launchAsset,
       assets,
-      metadata: {},
+      metadata: { appVersion },
       extra: {},
     }
   } else {
@@ -116,7 +117,7 @@ export function createR2Put({ r2, account, diagnosePreviousSigning = false }) {
 }
 
 async function main() {
-  const [kind, runtime, exportDirectory] = process.argv.slice(2)
+  const [kind, runtime, exportDirectory, appVersion] = process.argv.slice(2)
   const account = required('CLOUDFLARE_ACCOUNT_ID', process.env.CLOUDFLARE_ACCOUNT_ID)
   if (!/^[a-f0-9]{32}$/.test(account)) throw new Error('Invalid Cloudflare account ID')
   const r2 = new AwsClient({
@@ -128,7 +129,7 @@ async function main() {
   const key = createPrivateKey(required('OTA_SIGNING_PRIVATE_KEY', process.env.OTA_SIGNING_PRIVATE_KEY))
   const certificate = await readFile(new URL('./certificate.pem', import.meta.url))
   const id = await publish({
-    kind, runtime, exportDirectory, key, certificate,
+    kind, runtime, exportDirectory, appVersion, key, certificate,
     put: createR2Put({
       r2, account,
       diagnosePreviousSigning: process.env.R2_DIAGNOSE_PREVIOUS_SIGNING === '1',

@@ -6,6 +6,7 @@ import { useStudioTheme } from '../../ui/theme'
 import { normalizeBackendUrl, type Connection } from '../../workspace/api'
 import { useMeetingSession } from '../meetings/session'
 import { UpdatesCard } from '../updates/UpdatesCard'
+import { MeetingPromptsCard } from './MeetingPromptsCard'
 
 function ConnectionForm({ connection, close }: { connection: Connection; close: () => void }) {
   const { connect } = useMeetingSession()
@@ -85,6 +86,7 @@ export function SettingsScreen() {
       {managing && (connectionStatus === 'saved' || connectionStatus === 'missing') &&
         <ConnectionForm connection={connection} close={() => setManaging(false)} />}
     </Card>
+    <MeetingPromptsCard />
     <UpdatesCard />
   </Screen>
 }

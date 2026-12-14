@@ -1,76 +1,114 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { AppState } from 'react-native'
 import { defaultBackend, normalizeBackendUrl, type Connection } from '../../workspace/api'
-import { device, type AudioStatus } from '../../workspace/native'
+import { device } from '../../workspace/native'
 import { makeId } from '../../workspace/model'
-import { mergeRecordings, type Meeting } from './model'
+import { deleteRecording } from './audio'
+import { mergeRecordings, planMeetingDeletion, recordingSegments, recoverSegments, type Meeting, type MeetingDeletion } from './model'
+import { useMeetingRecorder } from './recording'
 
 const historyKey = 'omar-studio.meeting-history.v1'
+const deletionKey = 'omar-studio.meeting-deletions.v1'
 const emptyConnection = { url: defaultBackend, token: '' }
 type ConnectionStatus = 'loading' | 'saved' | 'missing' | 'unavailable'
-type Recording = AudioStatus | { state: 'idle'; elapsedMs: 0 }
-const idle = { state: 'idle', elapsedMs: 0 } as const
-type Session = {
-  history: Meeting[]; recording: Recording; busy: boolean; ready: boolean; error: string
+type Session = ReturnType<typeof useMeetingRecorder> & {
+  history: Meeting[]; ready: boolean; error: string; historyNotice: string; deletionPending: boolean
   connection: Connection; connectionStatus: ConnectionStatus
   connect: (connection: Connection | null) => Promise<void>
   retryConnection: () => void
   createNotes: (title: string) => Promise<string>
-  start: (title: string) => Promise<void>; pause: () => Promise<void>
-  resume: () => Promise<void>; stop: () => Promise<void>
   patch: (id: string, values: Partial<Meeting>) => Promise<void>
+  claimMeeting: (id: string) => boolean
+  releaseMeeting: (id: string) => void
+  deleteMeetings: (ids: string[]) => Promise<void>
+  retryDeletions: () => Promise<void>
 }
 const Context = createContext<Session | null>(null)
 
 export function MeetingProvider({ children }: PropsWithChildren) {
   const historyRef = useRef<Meeting[]>([])
   const writes = useRef(Promise.resolve())
-  const locked = useRef(false)
-  const active = useRef(false)
+  const inUse = useRef(new Set<string>())
+  const deletions = useRef<MeetingDeletion[]>([])
   const [history, setHistory] = useState<Meeting[]>([])
-  const [recording, setRecording] = useState<Recording>(idle)
-  const [busy, setBusy] = useState(false)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
+  const [historyNotice, setHistoryNotice] = useState('')
+  const [deletionPending, setDeletionPending] = useState(false)
   const [connection, setConnection] = useState<Connection>(emptyConnection)
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('loading')
   const [connectionRetry, setConnectionRetry] = useState(0)
   const connectionRevision = useRef(0)
   const connectionSaved = connectionStatus === 'saved'
 
-  async function persist(next: Meeting[]) {
+  const writeHistory = useCallback(async (next: Meeting[]) => {
+    await AsyncStorage.setItem(historyKey, JSON.stringify(next))
     historyRef.current = next
     setHistory(next)
-    const write = writes.current.then(async () => {
-      await AsyncStorage.setItem(historyKey, JSON.stringify(next))
-      await device?.acknowledgeRecordings(next.filter(m => m.audioUri).map(m => m.id))
-    })
+  }, [])
+
+  const enqueue = useCallback((operation: () => Promise<void>) => {
+    const write = writes.current.then(operation)
     writes.current = write.catch(() => {})
-    await write
-  }
+    return write
+  }, [])
+
+  const cleanDeletions = useCallback(async () => {
+    if (!deletions.current.length) return
+    const ids = new Set(deletions.current.map(entry => entry.id))
+    const audioIds = [...new Set(deletions.current.flatMap(entry => entry.audioIds))]
+    await writeHistory(historyRef.current.filter(meeting => !ids.has(meeting.id)))
+    for (const id of audioIds) deleteRecording(id)
+    await device?.acknowledgeRecordings(audioIds)
+    await AsyncStorage.removeItem(deletionKey)
+    deletions.current = []
+    setDeletionPending(false)
+  }, [writeHistory])
+
+  const saveClip = useCallback((clip: Meeting) => enqueue(async () => {
+    const pending = await device?.recoverRecordings().catch(() => []) ?? []
+    const excluded = new Set(deletions.current.flatMap(entry => [entry.id, ...entry.audioIds]))
+    const merged = recoverSegments(historyRef.current, [...pending, clip], excluded)
+    await writeHistory(merged)
+    const committed = new Set(merged.flatMap(meeting => recordingSegments(meeting).map(part => part.id)))
+    await device?.acknowledgeRecordings([...new Set([...pending, clip].filter(part => committed.has(part.id)).map(part => part.id))]).catch(() => {})
+  }), [enqueue, writeHistory])
+
+  const recorder = useMeetingRecorder(ready, saveClip)
 
   useEffect(() => {
     let mounted = true
     async function restore() {
       try {
-        const stored = await AsyncStorage.getItem(historyKey)
+        const [stored, pending] = await Promise.all([AsyncStorage.getItem(historyKey), AsyncStorage.getItem(deletionKey)])
         const saved: Meeting[] = stored ? JSON.parse(stored) : []
         if (!Array.isArray(saved)) throw new Error('Invalid meeting history.')
+        const queue: MeetingDeletion[] = pending ? JSON.parse(pending) : []
+        if (!Array.isArray(queue)) throw new Error('Invalid deletion history.')
+        const excluded = new Set(queue.flatMap(entry => [entry.id, ...entry.audioIds]))
         const recovered = await device?.recoverRecordings() ?? []
         if (!mounted) return
-        const merged = mergeRecordings(saved, recovered)
+        deletions.current = queue
+        setDeletionPending(queue.length > 0)
+        const merged = recoverSegments(saved.filter(meeting => !excluded.has(meeting.id)), recovered, excluded)
         historyRef.current = merged
         setHistory(merged)
+        if (recovered.length) {
+          await writeHistory(merged)
+          const committedIds = new Set(merged.flatMap(meeting => recordingSegments(meeting).map(part => part.id)))
+          await device?.acknowledgeRecordings(recovered.filter(clip => committedIds.has(clip.id)).map(clip => clip.id)).catch(() => {})
+          if (recovered.some(clip => committedIds.has(clip.id))) setHistoryNotice('Audio from an earlier recording was recovered in Meeting history.')
+        }
+        if (queue.length) await cleanDeletions().catch(() => {})
         setReady(true)
-        if (recovered.length) await persist(merged)
       } catch {
         if (mounted) setError('Could not load or save local history. Existing recordings are still on this device.')
       }
     }
     void restore()
     return () => { mounted = false }
-  }, [])
+  }, [cleanDeletions, writeHistory])
 
   useEffect(() => {
     if (connectionSaved) return
@@ -111,41 +149,28 @@ export function MeetingProvider({ children }: PropsWithChildren) {
     return () => { mounted = false; listener.remove() }
   }, [connectionRetry, connectionSaved])
 
-  const sessionOpen = recording.state !== 'idle'
-  useEffect(() => {
-    const recorder = device
-    if (!sessionOpen || !recorder) return
-    let closed = false
-    async function refresh() {
-      if (closed || !active.current || locked.current) return
-      try {
-        const status = await recorder?.status()
-        if (status && !closed && active.current && !locked.current) {
-          setRecording(previous => ({ ...status, elapsedMs: Math.max(previous.elapsedMs, status.elapsedMs) }))
-        }
-      } catch {
-        if (!closed) setError('Microphone status unavailable. Stop to save the recording.')
-      }
+  async function remove(ids: string[]) {
+    if (!ready) throw new Error('Wait for meeting history to finish loading.')
+    if (ids.some(id => inUse.current.has(id) || ('meetingId' in recorder.recording && recorder.recording.meetingId === id))) {
+      throw new Error('A selected meeting is in use. Finish recording, editing or processing it before deleting.')
     }
-    const timer = setInterval(() => void refresh(), 500)
-    const listener = AppState.addEventListener('change', state => {
-      if (state === 'active') void refresh()
-    })
-    return () => { closed = true; clearInterval(timer); listener.remove() }
-  }, [sessionOpen])
-
-  async function perform(operation: () => Promise<void>) {
-    if (locked.current) return
-    locked.current = true
-    setBusy(true)
-    setError('')
-    try { await operation() }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'Recording operation failed.') }
-    finally { locked.current = false; setBusy(false) }
+    for (const id of ids) inUse.current.add(id)
+    try {
+      await enqueue(async () => {
+        await cleanDeletions()
+        const withRecovered = recoverSegments(historyRef.current, await device?.recoverRecordings() ?? [])
+        const queue = planMeetingDeletion(withRecovered, ids)
+        if (!queue.length) return
+        await AsyncStorage.setItem(deletionKey, JSON.stringify(queue))
+        deletions.current = queue
+        setDeletionPending(true)
+        await cleanDeletions()
+      })
+    } finally { for (const id of ids) inUse.current.delete(id) }
   }
 
   return <Context.Provider value={{
-    history, recording, busy, ready, error, connection, connectionStatus,
+    ...recorder, history, ready, error, historyNotice, deletionPending, connection, connectionStatus,
     retryConnection: () => {
       setConnectionStatus('loading')
       setConnectionRetry(value => value + 1)
@@ -163,36 +188,21 @@ export function MeetingProvider({ children }: PropsWithChildren) {
       const meeting: Meeting = {
         id, title: title.trim() || 'Meeting notes', startedAt: Date.now(), durationMs: 0, status: 'pending',
       }
-      await persist(mergeRecordings(historyRef.current, [meeting]))
+      await enqueue(() => writeHistory(mergeRecordings(historyRef.current, [meeting])))
       return id
     },
-    start: title => perform(async () => {
-      if (!ready || active.current) return
-      if (!device) throw new Error('Install the Meeting Assistant IPA to use the microphone.')
-      if (!await device.permission()) throw new Error('Enable microphone access for Omar Studio in iPhone Settings.')
-      await device.start(title.trim() || 'Meeting ' + new Date().toLocaleDateString())
-      active.current = true
-      setRecording({ state: 'recording', elapsedMs: 0 })
+    patch: (id, values) => enqueue(async () => {
+      if (!historyRef.current.some(meeting => meeting.id === id)) throw new Error('This meeting is no longer available.')
+      await writeHistory(historyRef.current.map(meeting => meeting.id === id ? { ...meeting, ...values } : meeting))
     }),
-    pause: () => perform(async () => {
-      if (!active.current || !device || recording.state !== 'recording') return
-      await device.pause()
-      setRecording(await device.status())
-    }),
-    resume: () => perform(async () => {
-      if (!active.current || !device || recording.state !== 'paused') return
-      await device.resume()
-      setRecording(await device.status())
-    }),
-    stop: () => perform(async () => {
-      if (!active.current || !device) return
-      let meeting
-      try { meeting = await device.stop() }
-      finally { active.current = false; setRecording(idle) }
-      try { await persist(mergeRecordings(historyRef.current, [meeting])) }
-      catch { throw new Error('The recording is on this device. Reopen the app to recover it if history cannot be saved.') }
-    }),
-    patch: (id, values) => persist(historyRef.current.map(meeting => meeting.id === id ? { ...meeting, ...values } : meeting)),
+    claimMeeting: id => {
+      if (inUse.current.has(id) || deletions.current.some(entry => entry.id === id)) return false
+      inUse.current.add(id)
+      return true
+    },
+    releaseMeeting: id => { inUse.current.delete(id) },
+    deleteMeetings: remove,
+    retryDeletions: () => enqueue(cleanDeletions),
   }}>{children}</Context.Provider>
 }
 

@@ -1,5 +1,13 @@
 import type { Notes } from '../../workspace/api'
 
+export const meetingLimitMs = 120 * 60_000
+export const segmentLimitMs = 15 * 60_000
+const segmentPrefix = 'omar-studio-segment-v1:'
+
+export type RecordingSegment = { id: string; durationMs: number; transcript?: string }
+export type MeetingIdentity = { id: string; title: string; startedAt: number }
+export type MeetingDeletion = { id: string; audioIds: string[] }
+
 export type Meeting = {
   id: string
   title: string
@@ -7,8 +15,60 @@ export type Meeting = {
   durationMs: number
   status: 'pending' | 'processed'
   audioUri?: string
+  segments?: RecordingSegment[]
   transcript?: string
   notes?: Notes
+}
+
+export function recordingSegments(meeting: Meeting): RecordingSegment[] {
+  return meeting.segments ?? (meeting.audioUri ? [{ id: meeting.id, durationMs: meeting.durationMs }] : [])
+}
+
+export function planMeetingDeletion(history: Meeting[], ids: string[]): MeetingDeletion[] {
+  const selected = new Set(ids)
+  return history.filter(meeting => selected.has(meeting.id))
+    .map(meeting => ({ id: meeting.id, audioIds: recordingSegments(meeting).map(part => part.id) }))
+}
+
+export function segmentTitle(meeting: MeetingIdentity) {
+  return segmentPrefix + JSON.stringify([meeting.id, meeting.startedAt, meeting.title])
+}
+
+function segmentMeeting(title: string): MeetingIdentity | null {
+  if (!title.startsWith(segmentPrefix)) return null
+  try {
+    const [id, startedAt, name] = JSON.parse(title.slice(segmentPrefix.length))
+    if (typeof id === 'string' && /^[a-z0-9]+-[a-z0-9]+$/.test(id) && Number.isFinite(startedAt) && typeof name === 'string') {
+      return { id, startedAt, title: name }
+    }
+  } catch { /* An older meeting may have an ordinary title beginning with this prefix. */ }
+  return null
+}
+
+export function recoverSegments(saved: Meeting[], recovered: Meeting[], excluded = new Set<string>()) {
+  const meetings = new Map(saved.map(meeting => [meeting.id, meeting]))
+  for (const clip of [...recovered].sort((a, b) => a.startedAt - b.startedAt)) {
+    const group = segmentMeeting(clip.title)
+    if (excluded.has(clip.id) || (group && excluded.has(group.id))) continue
+    if (!group) {
+      if (!meetings.has(clip.id)) meetings.set(clip.id, clip)
+      continue
+    }
+    const meeting = meetings.get(group.id) ?? { ...group, durationMs: 0, status: 'pending' as const }
+    const segments = recordingSegments(meeting)
+    if (!clip.audioUri || segments.some(part => part.id === clip.id)) continue
+    meetings.set(group.id, {
+      ...meeting, segments: [...segments, { id: clip.id, durationMs: clip.durationMs }],
+      durationMs: meeting.durationMs + clip.durationMs,
+    })
+  }
+  return [...meetings.values()].sort((a, b) => b.startedAt - a.startedAt)
+}
+
+export function recordingBoundary(completedMs: number, segmentMs: number) {
+  if (completedMs + segmentMs >= meetingLimitMs) return 'finish'
+  if (segmentMs >= segmentLimitMs) return 'rotate'
+  return 'continue'
 }
 
 export type MeetingState = { startedAt: number | null; history: Meeting[] }
@@ -67,4 +127,18 @@ export function searchMeetings(meetings: Meeting[], query: string) {
 export function formatNotes(notes: Notes) {
   return [notes.summary, 'Decisions', ...notes.decisions.map(item => '• ' + item),
     'Action items', ...notes.actions.map(item => '• ' + item)].join('\n')
+}
+
+export function transcriptSections(text: string) {
+  const sections: string[] = []
+  const maxLength = 45_000
+  let remaining = text.trim()
+  while (remaining.length > maxLength) {
+    const space = remaining.lastIndexOf(' ', maxLength)
+    const end = space > maxLength / 2 ? space : maxLength
+    sections.push(remaining.slice(0, end))
+    remaining = remaining.slice(end).trimStart()
+  }
+  if (remaining) sections.push(remaining)
+  return sections
 }
