@@ -1,10 +1,12 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
+import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useStudioTheme } from '../../ui/theme'
 import { analyzePipeline, consolidatePipelines, filterPipeline, pipelineStages, pipelineTabs, summarizePipeline, type PipelineFilter, type PipelineFormat, type PipelineRecord, type PipelineTabName } from './pipeline'
 import { usePipelineDashboard } from './usePipelineDashboard'
 import { LocalPlanner } from './LocalPlanner'
+import { agentScriptUrl, filterAgents, operatorDashboardUrl, type AgentGroup, type AgentRecord } from './agents'
+import { useAgentDashboard } from './useAgentDashboard'
 
 const brand = { navy: '#0A1628', teal: '#00D4AA', white: '#FFFFFF', slate: '#8CA0B8', orange: '#FF7A3C' }
 const palette = {
@@ -12,7 +14,7 @@ const palette = {
   light: { bg: '#F1F5F9', panel: '#FFFFFF', inset: '#F1F5F9', border: '#CFD9E5', text: '#142440', muted: '#475B72', accent: '#006C58', accentBg: '#D9F5ED', amber: '#915018', amberBg: '#FFF0D9', red: '#A52E42', redBg: '#FCE8EB', blue: '#245B96', blueBg: '#E5EFFD', track: '#DFE7F0' },
 }
 type Colors = typeof palette.dark
-const sections = ['Overview', 'Videos', 'Costs'] as const
+const sections = ['Overview', 'Videos', 'Agents'] as const
 type Section = typeof sections[number]
 const formats = ['All', 'Short-form', 'Long-form'] as const
 type FormatChoice = typeof formats[number]
@@ -21,7 +23,7 @@ const filters = ['All', 'Active', 'Waiting', 'Completed', 'Published', 'Needs re
 type FilterChoice = typeof filters[number]
 const filterMap: Record<FilterChoice, PipelineFilter> = { All: 'all', Active: 'active', Waiting: 'waiting', Completed: 'completed', Published: 'published', 'Needs review': 'review' }
 type StageChoice = PipelineTabName | 'all'
-const costLabel = (value: number | null) => value === null ? 'Unavailable' : '$' + value.toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
+
 function stateColor(state: PipelineRecord['state'], c: Colors) {
   if (state === 'review') return { fg: c.red, bg: c.redBg }
   if (state === 'waiting') return { fg: c.amber, bg: c.amberBg }
@@ -51,11 +53,6 @@ function LinkButton({ c, title, onPress }: { c: Colors; title: string; onPress: 
     <Ionicons accessible={false} name="chevron-forward" size={15} color={c.accent} />
   </Pressable>
 }
-function Bar({ c, fraction, color }: { c: Colors; fraction: number; color: string }) {
-  return <View accessible={false} style={[styles.track, { backgroundColor: c.track }]}>
-    <View style={[styles.fill, { backgroundColor: color, width: `${Math.max(0, Math.min(1, fraction)) * 100}%` }]} />
-  </View>
-}
 function VideoCard({ c, record }: { c: Colors; record: PipelineRecord }) {
   const [expanded, setExpanded] = useState(false)
   const tone = stateColor(record.state, c)
@@ -71,7 +68,7 @@ function VideoCard({ c, record }: { c: Colors; record: PipelineRecord }) {
       <Text style={[styles.videoTitle, { color: c.text }]}>{record.title}</Text>
       <View style={styles.rowWrap}>
         <Text style={[styles.caption, styles.flex, { color: c.muted }]}>{pipelineStages[record.stageIndex]} · {record.observedTabs.length}/8</Text>
-        <Text style={[styles.caption, styles.bold, { color: c.text }]}>{costLabel(record.costUsd)}</Text>
+
       </View>
       <View accessibilityLabel={'Production progress: ' + record.observedTabs.length + ' of 8 recorded stages'} style={styles.progress}>
         {pipelineTabs.map((tab, index) => <View key={tab} style={[styles.progressSegment, { backgroundColor: record.observedTabs.includes(tab) ? (index === record.stageIndex ? tone.fg : c.accent) : c.track }]} />)}
@@ -113,27 +110,70 @@ function Workload({ c, records, onStage }: { c: Colors; records: PipelineRecord[
     <Copy c={c} muted>{a.highestStages.length ? 'Largest workload: ' + a.highestStages.join(', ') : 'No unpublished workload.'} Counts are not measured processing times.</Copy>
   </Panel>
 }
-function Costs({ c, records, format }: { c: Colors; records: PipelineRecord[]; format: PipelineFormat | 'all' }) {
-  const a = analyzePipeline(records)
-  return <Panel c={c}>
-    <Heading c={c}>Recorded production costs</Heading>
-    <Text style={[styles.costTotal, { color: c.text }]}>{costLabel(a.cost.totalUsd)}</Text>
-    <Copy c={c} muted>{a.cost.known}/{a.cost.records} videos with cost data · {a.cost.missing} missing</Copy>
-    <Bar c={c} fraction={a.cost.records ? a.cost.known / a.cost.records : 0} color={c.accent} />
-    {a.formats.filter(item => format === 'all' || item.format === format).map(item => <View key={item.format} style={styles.chartItem}>
+function AgentCard({ c, agent, group, preview, open }: { c: Colors; agent: AgentRecord; group: AgentGroup; preview: boolean; open: (url: string) => void }) {
+  const [expanded, setExpanded] = useState(false)
+  const status = agent.lastRun?.status ?? (group.runsAvailable ? 'No recent run' : 'Run data unavailable')
+  const tone = agent.notUsed ? { fg: c.amber, bg: c.amberBg } : status === 'Failed' ? { fg: c.red, bg: c.redBg } :
+    status === 'Success' ? { fg: c.accent, bg: c.accentBg } : { fg: c.muted, bg: c.inset }
+  return <View style={[styles.video, { backgroundColor: c.panel, borderColor: c.border }]}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={styles.videoButton}>
       <View style={styles.rowWrap}>
-        <Text style={[styles.copy, styles.flex, { color: c.text }]}>{item.format === 'SF' ? 'Short-form' : 'Long-form'}</Text>
-        <Text style={[styles.copy, styles.bold, { color: c.text }]}>{costLabel(item.totalUsd)}</Text>
+        <Text style={[styles.format, { color: c.accent, backgroundColor: c.accentBg }]}>{group.format}</Text>
+        <Text style={[styles.videoTitle, styles.flex, { color: c.text }]}>{agent.name}</Text>
+        <Ionicons accessible={false} name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={c.muted} />
       </View>
-      <Bar c={c} fraction={a.cost.totalUsd && item.totalUsd !== null ? item.totalUsd / a.cost.totalUsd : 0} color={item.format === 'SF' ? c.accent : c.blue} />
-      <Copy c={c} muted>{item.known}/{item.records} costs available</Copy>
-    </View>)}
-    <View style={[styles.detail, { borderColor: c.border }]}>
-      <Copy c={c} bold>Published: {costLabel(a.publishedCost.totalUsd)}</Copy>
-      <Copy c={c} muted>{a.publishedCost.known}/{a.publishedCost.records} published videos have cost data.</Copy>
-      <Copy c={c} muted>Latest cumulative cost per video, counted once. Missing values are not zero. Recorded subtotal, not an accounting total.</Copy>
-    </View>
-  </Panel>
+      <View style={styles.rowWrap}>
+        <View style={[styles.pill, { backgroundColor: tone.bg }]}><Text style={[styles.pillText, { color: tone.fg }]}>{agent.notUsed ? 'Not used' : status}</Text></View>
+        {agent.notUsed && <Copy c={c} muted>{status}</Copy>}
+        {agent.lastRun && !preview && <Copy c={c} muted>{new Date(agent.lastRun.createdAt).toLocaleString()}</Copy>}
+      </View>
+    </Pressable>
+    {expanded && <View style={[styles.detail, { borderColor: c.border }]}>
+      <Copy c={c} muted>Language: {agent.language || 'Unavailable'}</Copy>
+      <Copy c={c} muted>Latest observed run: {status}</Copy>
+      {!preview && agentScriptUrl(agent.path) && <LinkButton c={c} title="Inspect in Windmill" onPress={() => { const url = agentScriptUrl(agent.path); if (url) open(url) }} />}
+      {preview && <Copy c={c} muted>Illustrative agent · no production access</Copy>}
+    </View>}
+  </View>
+}
+function Agents({ c, format }: { c: Colors; format: PipelineFormat | 'all' }) {
+  const live = useAgentDashboard()
+  const [query, setQuery] = useState('')
+  const [linkError, setLinkError] = useState(false)
+  const [onlyFailed, setOnlyFailed] = useState(false)
+  function open(url: string) {
+    if (live.preview) return
+    setLinkError(false)
+    void Linking.openURL(url).catch(() => setLinkError(true))
+  }
+  const groups = live.snapshot?.formats.filter(group => format === 'all' || group.format === format) ?? []
+  return <>
+    <Panel c={c}>
+      <Heading c={c}>Production agents</Heading>
+      <Copy c={c} muted>{live.preview ? 'Sample agents · Offline preview' : live.loading ? 'Reading Windmill…' : live.snapshot ? 'Read-only · ' + new Date(live.snapshot.syncedAt).toLocaleString() : 'No verified agent snapshot'}</Copy>
+      {!live.preview && <LinkButton c={c} title="Open operator dashboard" onPress={() => open(operatorDashboardUrl)} />}
+      {!live.preview && live.connected && !live.loading && <LinkButton c={c} title="Refresh agents" onPress={live.refresh} />}
+      {!live.preview && !live.connected && <Copy c={c} muted>Uses the existing saved iPhone connection.</Copy>}
+      {!!live.error && <Text style={[styles.copy, { color: c.red }]}>{live.error}</Text>}
+      {linkError && <Copy c={c} muted>Could not open Windmill.</Copy>}
+      {live.snapshot && <>
+        <TextInput accessibilityLabel="Search agents" value={query} onChangeText={setQuery} placeholder="Find agent" placeholderTextColor={c.muted} autoCorrect={false} autoCapitalize="none" style={[styles.input, { backgroundColor: c.inset, color: c.text, borderColor: c.border }]} />
+        <Segment c={c} label="Agent run filter" items={['All', 'Failed'] as const} value={onlyFailed ? 'Failed' : 'All'} onChange={value => setOnlyFailed(value === 'Failed')} />
+      </>}
+      <Copy c={c} muted>Recent observed runs only. No run, edit or deploy action is performed here.</Copy>
+    </Panel>
+    {groups.map(group => {
+      const visible = filterAgents(group.agents ?? [], query).filter(agent => !onlyFailed || agent.lastRun?.status === 'Failed')
+      return <View key={group.format} style={{ gap: 8 }}>
+        <Heading c={c}>{group.format === 'SF' ? 'Short-form' : 'Long-form'} · {group.agents === null ? 'Unavailable' : group.agents.length + (group.inventoryLimited ? '+' : '')}</Heading>
+        {group.agents === null && <Copy c={c} muted>Inventory unavailable.</Copy>}
+        {group.inventoryLimited && <Copy c={c} muted>Inventory limited to first 100 records.</Copy>}
+        {!group.runsAvailable && <Copy c={c} muted>Recent run access unavailable; failed-run count is unknown.</Copy>}
+        {group.agents !== null && !visible.length && <Copy c={c} muted>{onlyFailed && !group.runsAvailable ? 'Cannot verify failed runs.' : 'No matching agents in returned records.'}</Copy>}
+        {visible.map(agent => <AgentCard key={agent.path} c={c} agent={agent} group={group} preview={live.preview} open={open} />)}
+      </View>
+    })}
+  </>
 }
 export function AmpCoreXScreen() {
   const { isDark } = useStudioTheme()
@@ -194,7 +234,7 @@ export function AmpCoreXScreen() {
       </Pressable>)}
     </View>
     <Segment c={c} label="Production format" items={formats} value={format} onChange={setFormat} />
-    {!result && <Panel c={c}><Heading c={c}>Awaiting production data</Heading><Copy c={c} muted>No verified production snapshot is available yet.</Copy></Panel>}
+    {section !== 'Agents' && !result && <Panel c={c}><Heading c={c}>Awaiting production data</Heading><Copy c={c} muted>No verified production snapshot is available yet.</Copy></Panel>}
     {section === 'Overview' && <>
       <View style={styles.metrics}>
         {metrics.map(metric => <Pressable key={metric.title} accessibilityRole="button" accessibilityLabel={metric.title + ': ' + (result ? metric.count : 'Unavailable')} onPress={() => browse(metric.filter)}
@@ -207,10 +247,9 @@ export function AmpCoreXScreen() {
       {result && <>
         <Workload c={c} records={formatRecords} onStage={tab => browse('All', tab, true)} />
         <Panel c={c}>
-          <Heading c={c}>Cost summary</Heading>
-          <Text style={[styles.costTotal, { color: c.text }]}>{costLabel(analyzePipeline(formatRecords).cost.totalUsd)}</Text>
-          <Copy c={c} muted>Recorded cumulative costs · selected format</Copy>
-          <LinkButton c={c} title="View production analytics" onPress={() => setSection('Costs')} />
+          <Heading c={c}>Agents</Heading>
+          <Copy c={c} muted>Inspect production scripts and recent observed runs.</Copy>
+          <LinkButton c={c} title="View agents" onPress={() => setSection('Agents')} />
         </Panel>
         <View style={styles.rowWrap}><View style={styles.flex}><Heading c={c}>Production videos</Heading><Copy c={c} muted>{formatRecords.length} videos · priority order</Copy></View><LinkButton c={c} title="View all" onPress={() => browse()} /></View>
         {formatRecords.slice(0, 4).map(record => <VideoCard key={record.key} c={c} record={record} />)}
@@ -229,8 +268,8 @@ export function AmpCoreXScreen() {
       {visible.map(record => <VideoCard key={record.key} c={c} record={record} />)}
       {result && !visible.length && <Copy c={c} muted>No matching production videos.</Copy>}
     </>}
-    {section === 'Costs' && result && <Costs c={c} records={formatRecords} format={formatMap[format]} />}
-    {!!result?.warnings.length && <Panel c={c}><Heading c={c}>Source warnings</Heading>{result.warnings.map((warning, index) => <Text key={index} style={[styles.caption, { color: c.red }]}>{warning}</Text>)}</Panel>}
+    {section === 'Agents' && <Agents c={c} format={formatMap[format]} />}
+    {section !== 'Agents' && !!result?.warnings.length && <Panel c={c}><Heading c={c}>Source warnings</Heading>{result.warnings.map((warning, index) => <Text key={index} style={[styles.caption, { color: c.red }]}>{warning}</Text>)}</Panel>}
     <LinkButton c={c} title="Open local planning records" onPress={() => setPlanner(true)} />
   </ScrollView>
 }
