@@ -3,6 +3,7 @@ name: Build iPhone IPA
 on:
   push:
     branches: [feat/ios-app-foundation, feat/studio-five-modules]
+    paths-ignore: ['browser/**', '.github/workflows/web-preview.yml', '.github/workflows/ios-ipa.yml']
   workflow_dispatch:
 
 permissions:
