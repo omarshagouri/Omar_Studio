@@ -4,9 +4,10 @@ const issuer = 'https://token.actions.githubusercontent.com'
 const repository = 'omarshagouri/Omar_Studio'
 const ref = 'refs/heads/feat/ampcorex-live-dashboard'
 export const audience = 'https://ampcorex-omar-api.pages.dev/v1/ampcorex/pipelines'
+export const agentsAudience = 'https://ampcorex-omar-api.pages.dev/v1/ampcorex/agents'
 
-// Only the production check workflow may use this identity, only for the dashboard GET.
-export async function verifyDashboardIdentity(token, provider = fetch, trace = {}) {
+// Only the original production check workflow and the owner-tagged agent backend gate may use this identity, for their designated read routes.
+export async function verifyDashboardIdentity(token, provider = fetch, trace = {}, targetAudience = audience) {
   if (!token || token.length > 16384) return false
   trace.stage = 'claims'
   try {
@@ -17,11 +18,15 @@ export async function verifyDashboardIdentity(token, provider = fetch, trace = {
     const { alg, kid } = decode(header)
     const c = decode(payload)
     const now = Date.now() / 1000
+    const originalWorkflow = targetAudience === audience && c.ref === ref &&
+      c.workflow_ref === repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref
+    const releaseRef = 'refs/tags/backend-agents-v0.3.11'
+    const releaseWorkflow = [audience, agentsAudience].includes(targetAudience) && c.ref === releaseRef &&
+      c.workflow_ref === repository + '/.github/workflows/ampcorex-agents-release.yml@' + releaseRef
     if (alg !== 'RS256' || typeof kid !== 'string' || !kid ||
-        c.iss !== issuer || c.aud !== audience || c.repository !== repository ||
+        c.iss !== issuer || c.aud !== targetAudience || c.repository !== repository ||
         c.repository_id !== '1462857800' || c.repository_owner_id !== '54631368' ||
-        c.ref !== ref || c.event_name !== 'push' || c.sub !== 'repo:omarshagouri@54631368/Omar_Studio@1462857800:ref:' + ref ||
-        c.workflow_ref !== repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref ||
+        (!originalWorkflow && !releaseWorkflow) || c.event_name !== 'push' || c.sub !== 'repo:omarshagouri@54631368/Omar_Studio@1462857800:ref:' + c.ref ||
         c.workflow_sha !== c.sha || !/^[a-f0-9]{40}$/.test(c.sha) ||
         ![c.iat, c.nbf, c.exp].every(Number.isInteger) || c.iat > now + 15 ||
         c.nbf > now || c.exp <= now || c.exp <= c.iat || c.exp - c.iat > 600) return false

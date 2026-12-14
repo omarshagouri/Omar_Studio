@@ -55,3 +55,31 @@ test('denied run history is distinguished from zero; denied inventory fails safe
   assert.equal(denied.status, 502)
   assert.ok(!(await denied.text()).includes('secret'))
 })
+
+test('tagged release identity only authorizes its exact read-only audience', async () => {
+  const { generateKeyPairSync, sign } = await import('node:crypto')
+  const { Buffer } = await import('node:buffer')
+  const { agentsAudience, audience } = await import('./dashboard-identity.mjs')
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const key = { ...publicKey.export({ format: 'jwk' }), kid: 'test-release', use: 'sig' }
+  const ref = 'refs/tags/backend-agents-v0.3.11'
+  const repo = 'omarshagouri/Omar_Studio'
+  const now = Math.floor(Date.now() / 1000)
+  const claims = { iss: 'https://token.actions.githubusercontent.com', aud: agentsAudience, repository: repo,
+    repository_id: '1462857800', repository_owner_id: '54631368', event_name: 'push', ref,
+    sub: 'repo:omarshagouri@54631368/Omar_Studio@1462857800:ref:' + ref, sha: 'b'.repeat(40), workflow_sha: 'b'.repeat(40),
+    workflow_ref: repo + '/.github/workflows/ampcorex-agents-release.yml@' + ref,
+    iat: now, nbf: now - 10, exp: now + 300 }
+  function token(changes = {}) {
+    const data = [{ alg: 'RS256', kid: key.kid }, { ...claims, ...changes }].map(value => Buffer.from(JSON.stringify(value)).toString('base64url')).join('.')
+    return data + '.' + sign('sha256', Buffer.from(data), privateKey).toString('base64url')
+  }
+  const provider = (url, options) => url === 'https://token.actions.githubusercontent.com/.well-known/jwks' ? Response.json({ keys: [key] }) : mock()(url, options)
+  assert.equal((await call(provider, 'GET', token())).status, 200)
+  for (const changes of [{ aud: audience }, { ref: 'refs/tags/backend-agents-v0.3.12' }, { workflow_ref: 'other' }, { event_name: 'workflow_dispatch' }, { repository_id: '0' }]) {
+    assert.equal((await call(provider, 'GET', token(changes))).status, 401)
+  }
+  assert.equal((await call(provider, 'POST', token())).status, 401)
+  const other = new Request('https://example.org/v1/meeting-email-recipient', { headers: { Authorization: 'Bearer ' + token() } })
+  assert.equal((await handleRequest(other, env, provider)).status, 401)
+})

@@ -1,3 +1,5 @@
+import { agentsAudience, verifyDashboardIdentity } from './dashboard-identity.mjs'
+
 const root = 'https://studio.ampcorex.com/api/w/ampcorex/'
 const groups = [['SF', 'f/ampcorex/Short_Form/'], ['LF', 'f/ampcorex/Long_form/']]
 const allowedPath = /^f\/ampcorex\/(Short_Form|Long_form)\/[A-Za-z0-9_/-]+$/
@@ -25,6 +27,10 @@ export async function agents(request, authorized, env, provider) {
   const reply = (body, status = 200) => Response.json(body, { status, headers: {
     'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
   } })
+  if (!authorized && request.method === 'GET') {
+    const token = request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/)?.[1]
+    authorized = await verifyDashboardIdentity(token, provider, {}, agentsAudience)
+  }
   if (!authorized) return reply({ error: 'Unauthorized' }, 401)
   if (request.method !== 'GET') return reply({ error: 'Method not allowed' }, 405)
   if (!env.WM_TOKEN) return reply({ error: 'Agent source unavailable' }, 503)
@@ -51,7 +57,7 @@ export async function agents(request, authorized, env, provider) {
         if (!pathOk(script?.path, prefix) || script.archived === true || script.is_archived === true || script.is_draft === true) continue
         const summary = text(script.summary, 160)
         unique.set(script.path, {
-          path: script.path, name: (summary || script.path.split('/').pop()).replace(/_/g, ' '),
+          path: script.path, name: (summary.trim() || script.path.split('/').pop()).replace(/_/g, ' ').slice(0, 160),
           language: text(script.language, 32), notUsed: /not_used/i.test(summary),
           lastRun: recent.get(script.path) ?? null,
         })
