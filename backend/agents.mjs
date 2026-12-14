@@ -45,7 +45,10 @@ export async function agents(request, authorized, env, provider) {
         signal: controller.signal, redirect: 'manual' })
       if (!result.ok) return null
       const value = await result.json()
-      return Array.isArray(value) && value.length <= 100 ? value : null
+      // Combined jobs/list applies its page size separately to completed and queued jobs.
+      // Accept the combined bounded response; script inventory retains its original cap.
+      const maxRows = endpoint === 'jobs/list' ? 200 : 100
+      return Array.isArray(value) && value.length <= maxRows ? value : null
     } catch { return null }
   }
   try {

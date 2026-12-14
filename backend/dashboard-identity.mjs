@@ -20,7 +20,7 @@ export async function verifyDashboardIdentity(token, provider = fetch, trace = {
     const now = Date.now() / 1000
     const originalWorkflow = targetAudience === audience && c.ref === ref &&
       c.workflow_ref === repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref
-    const releaseRef = 'refs/tags/backend-agents-v0.3.11'
+    const releaseRef = 'refs/tags/backend-agents-v0.3.11-fix1'
     const releaseWorkflow = [audience, agentsAudience].includes(targetAudience) && c.ref === releaseRef &&
       c.workflow_ref === repository + '/.github/workflows/ampcorex-agents-release.yml@' + releaseRef
     if (alg !== 'RS256' || typeof kid !== 'string' || !kid ||

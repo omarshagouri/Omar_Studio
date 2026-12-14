@@ -34,7 +34,7 @@ console.log('Existing production pipelines verified:', pipeline.tabs.length, 'ta
 const snapshot = decodeAgentSnapshot(await privateRead(agentsAudience))
 for (const group of snapshot.formats) {
   if (group.agents === null || group.inventoryLimited || !group.agents.length) throw Error(group.format + ' agent inventory unavailable or incomplete')
-  if (!group.runsAvailable) throw Error(group.format + ' recent job read not authorized')
-  console.log(group.format + ' inventory: ' + group.agents.length + ' scripts; recent job list authorized')
+  if (!group.runsAvailable) throw Error(group.format + ' recent job list unavailable (upstream response or access)')
+  console.log(group.format + ' inventory: ' + group.agents.length + ' scripts; recent job list available; ' + group.agents.filter(agent => agent.lastRun !== null).length + ' with observed runs')
 }
 console.log('Authenticated private agent monitoring verified; no job executed.')
