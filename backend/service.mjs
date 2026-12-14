@@ -1,5 +1,6 @@
 import { pipelines } from './pipelines.mjs'
 import { agents } from './agents.mjs'
+import { secretary } from './secretary.mjs'
 import { Buffer } from 'node:buffer'
 import { createDecipheriv, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { sealedRecipient } from './meeting-email.mjs'
@@ -194,6 +195,8 @@ async function analyze(request, env, fetchProvider, binding) {
 
 export async function handleRequest(request, env, fetchProvider = fetch) {
   const { pathname } = new URL(request.url)
+  if (pathname === '/v1/secretary/readiness') return secretary(request, isAuthorized(request, env.STUDIO_ACCESS_TOKEN), env, fetchProvider, true)
+  if (pathname === '/v1/secretary/snapshot') return secretary(request, isAuthorized(request, env.STUDIO_ACCESS_TOKEN), env, fetchProvider)
   if (pathname === '/v1/ampcorex/agents') return agents(request, isAuthorized(request, env.STUDIO_ACCESS_TOKEN), env, fetchProvider)
   if (pathname === '/v1/ampcorex/pipelines') return pipelines(request, isAuthorized(request, env.STUDIO_ACCESS_TOKEN), env, fetchProvider)
   if (request.method === 'GET' && pathname === '/health') return json({ ok: true, ...(env.AI && { meetingFallback: 'cloudflare' }),

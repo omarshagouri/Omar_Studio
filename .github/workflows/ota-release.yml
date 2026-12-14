@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ startsWith(github.ref_name, 'ota-ios-release-audit-') && 'omar-ota-audit' || 'omar-ota-production' }}
@@ -26,6 +27,8 @@ jobs:
       - name: Validate the production release
         id: release
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$PUBLISH_ENABLED" != true ]; then
             echo '::error title=Production publishing disabled::Set the OMAR_OTA_PUBLISH_ENABLED repository Actions variable to true, then rerun all jobs.'
@@ -36,7 +39,12 @@ jobs:
               echo '::error title=Missing app version::Use a new release tag in the form ota-ios-release-vMAJOR.MINOR.PATCH.'
               exit 1
             fi
-            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            version="${BASH_REMATCH[1]}"
+            if [[ "$version" == 0.3.12 ]]; then
+              runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&status=success&per_page=50")"
+              jq -e --arg sha "$GITHUB_SHA" '.workflow_runs | any(.name=="Deploy and verify private agent backend" and .head_sha==$sha and .head_branch=="backend-agents-v0.3.12" and .conclusion=="success")' <<< "$runs" >/dev/null || { echo '::error::First verify backend-agents-v0.3.12 at the same commit.'; exit 1; }
+            fi
+            echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
 
   publish:

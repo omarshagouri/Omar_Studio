@@ -5,6 +5,7 @@ import { Field, ErrorText } from '../../ui/Fields'
 import { isDueDate, makeId, reminderTime, type Task } from '../../workspace/model'
 import { device } from '../../workspace/native'
 import { useWorkspace } from '../../workspace/Workspace'
+import { LiveSecretaryPanel } from './LiveSecretaryPanel'
 
 export function SecretaryScreen() {
   const { data, change, ready, error: storageError } = useWorkspace()
@@ -82,6 +83,8 @@ export function SecretaryScreen() {
 
   return <Screen scrollRef={scroll}>
     <Label variant="title">Personal Secretary</Label>
+    <LiveSecretaryPanel />
+    <Label variant="heading">Local tasks</Label>
     <Card>
       <Label variant="heading">{editing ? 'Edit task' : 'New task'}</Label>
       <Field label="Task title" value={title} onChange={setTitle} editable={!busy} />

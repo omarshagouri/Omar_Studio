@@ -1,7 +1,7 @@
 name: Deploy and verify private agent backend
 on:
   push:
-    tags: [backend-agents-v0.3.11-fix1]
+    tags: [backend-agents-v0.3.12]
 permissions:
   contents: read
   actions: read
@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/tags/backend-agents-v0.3.11-fix1
+          test "$GITHUB_REF" = refs/tags/backend-agents-v0.3.12
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           head="$(gh api "repos/$GITHUB_REPOSITORY/branches/feat/ampcorex-live-dashboard" --jq .commit.sha)"
           test "$head" = "$GITHUB_SHA"
@@ -45,7 +45,7 @@ jobs:
           const {result} = await response.json()
           if (result.production_branch !== 'production' || result.subdomain !== 'ampcorex-omar-api.pages.dev') throw Error('Unexpected deployment target')
           const bindings = result.deployment_configs.production.env_vars
-          if (!['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN'].every(k => bindings?.[k]?.type === 'secret_text')) throw Error('Required bindings missing')
+          if (!['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN','SECRETARY_GOOGLE_CLIENT_ID','SECRETARY_GOOGLE_CLIENT_SECRET','SECRETARY_GOOGLE_REFRESH_TOKEN','SECRETARY_GOOGLE_ACCOUNT'].every(k => bindings?.[k]?.type === 'secret_text')) throw Error('Required bindings missing')
           const h = await (await fetch('https://ampcorex-omar-api.pages.dev/health', {redirect:'error'})).json()
           if (!h.ok || !h.meetingEmail || h.meetingFallback !== 'cloudflare') throw Error('Existing health check failed')
           console.log('Existing production only; credentials preserved')
@@ -71,7 +71,7 @@ jobs:
           const {result} = await r.json()
           const d = result.canonical_deployment
           if (d?.latest_stage?.status !== 'success' || d.deployment_trigger?.metadata?.commit_hash !== process.env.GITHUB_SHA) throw Error('Unexpected canonical deployment')
-          if (!['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN'].every(k => result.deployment_configs.production.env_vars?.[k]?.type === 'secret_text')) throw Error('Binding missing')
+          if (!['STUDIO_ACCESS_TOKEN','OPENAI_API_KEY','WM_TOKEN','SECRETARY_GOOGLE_CLIENT_ID','SECRETARY_GOOGLE_CLIENT_SECRET','SECRETARY_GOOGLE_REFRESH_TOKEN','SECRETARY_GOOGLE_ACCOUNT'].every(k => result.deployment_configs.production.env_vars?.[k]?.type === 'secret_text')) throw Error('Binding missing')
           console.log('Canonical deployment', d.id)
           JS
       - name: Verify live private agents and existing pipeline
