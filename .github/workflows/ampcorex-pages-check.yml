@@ -33,9 +33,20 @@ jobs:
             console.log(key, config.env_vars?.[key] ? 'bound' : 'missing')
           }
           console.log('AI binding present', Boolean(config.ai))
+          console.log('Related binding names', Object.keys(config.env_vars ?? {}).filter(k => /^(?:WM_|WINDMILL|STUDIO_GOOGLE|GOOGLE_|AMPCOREX_)[A-Z0-9_]+$/.test(k)).join(',') || 'none')
+          if (result.subdomain !== 'ampcorex-omar-api.pages.dev') throw Error('Unexpected Pages subdomain')
+          console.log('Production deployment ID', result.canonical_deployment?.id)
           for (const path of ['/health','/v1/ampcorex/pipelines']) {
-            const r = await fetch('https://omar-api.ampcorex.com' + path, {redirect:'error',signal:AbortSignal.timeout(10000)})
+            const r = await fetch('https://ampcorex-omar-api.pages.dev' + path, {redirect:'error',signal:AbortSignal.timeout(10000)})
             console.log(path, r.status)
-            if (path === '/health' && (!r.ok || !(await r.json()).ok)) throw Error('Health check failed')
+            if (path === '/health') {
+              const value = await r.json()
+              console.log('Health, fallback, email', value.ok === true, value.meetingFallback === 'cloudflare', value.meetingEmail === true)
+              if (!r.ok || !value.ok) throw Error('Health check failed')
+            }
+            if (path !== '/health' && r.status !== 401) throw Error('Expected unauthorized denial')
+          }
+          if (!['WM_TOKEN','AMPCOREX_SF_ID','AMPCOREX_LF_ID'].every(k => config.env_vars?.[k])) {
+            throw Error('Incomplete dashboard bindings')
           }
           JS
