@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { defaultMeetingPrompts, summaryFormatInstruction, summaryPromptLimit, transcriptionPromptLimit, type MeetingPrompts } from '../../../backend/meeting-prompts'
+import { defaultMeetingPrompts, summaryPromptLimit, transcriptionPromptLimit, type MeetingPrompts } from '../../../backend/meeting-prompts'
 import { Action, Card, Label } from '../../ui/components'
 import { ErrorText, Field } from '../../ui/Fields'
 import { MeetingAction } from '../meetings/MeetingControls'
@@ -44,10 +44,9 @@ export function MeetingPromptsCard() {
       <Field label="Transcription prompt" value={draft.transcription} maxLength={transcriptionPromptLimit} multiline editable={!saving}
         onChange={transcription => { setDraft({ ...draft, transcription }); setMessage('') }} />
       <Label variant="caption" tone="muted">Sent with the audio. Add names, acronyms, or spelling hints. Leave blank for automatic transcription. Up to {transcriptionPromptLimit} characters.</Label>
-      <Field label="Summary prompt" value={draft.summary} maxLength={summaryPromptLimit} multiline editable={!saving}
+      <Field label="Full summary prompt" value={draft.summary} maxLength={summaryPromptLimit} multiline editable={!saving}
         onChange={summary => { setDraft({ ...draft, summary }); setMessage('') }} />
-      <Label variant="caption" tone="muted">Sent with the transcript text. Clear the field to use the default instructions. Up to {summaryPromptLimit} characters.</Label>
-      <Label variant="caption" tone="muted">Required format · {summaryFormatInstruction}</Label>
+      <Label variant="caption" tone="muted">The API uses this entire prompt with the transcript. Ask for summary, decisions, and actions so the app can display the response. Up to {summaryPromptLimit} characters.</Label>
       <Action title="Save prompts" icon="checkmark-outline" disabled={saving} onPress={() => void save(draft)} />
       <MeetingAction title="Restore default prompts" icon="refresh-outline" disabled={saving} onPress={() => void save(defaultMeetingPrompts)} />
     </> : error ? <Action title="Retry loading prompts" icon="refresh-outline" onPress={() => {

@@ -77,8 +77,8 @@ export async function transcribe(connection: Connection, uri: string,
 }
 
 export async function analyze(connection: Connection, text: string, kind: AnalysisKind,
-  { allowFallback = false, prompt = '' } = {}): Promise<Notes> {
-  const value = await request(connection, '/v1/analyze', JSON.stringify({ kind, text, ...(prompt && { prompt }) }),
+  { allowFallback = false, systemPrompt }: { allowFallback?: boolean; systemPrompt?: string } = {}): Promise<Notes> {
+  const value = await request(connection, '/v1/analyze', JSON.stringify({ kind, text, systemPrompt }),
     'application/json', { allowFallback }) as Partial<Notes> | null
   if (!value || typeof value.summary !== 'string' || !Array.isArray(value.decisions) || !Array.isArray(value.actions) ||
       !value.decisions.every(item => typeof item === 'string') || !value.actions.every(item => typeof item === 'string')) {

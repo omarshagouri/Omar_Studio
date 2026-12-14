@@ -36,7 +36,7 @@ export async function processMeeting(
 ) {
   const prompts = await readMeetingPrompts()
   const transcript = item.transcript?.trim() || await transcribeAudio(item, connection, save, progress, prompts.transcription)
-  const options = { allowFallback: true, prompt: prompts.summary }
+  const options = { allowFallback: true, systemPrompt: prompts.summary }
 
   let sections = transcriptSections(transcript)
   while (sections.length > 1) {
