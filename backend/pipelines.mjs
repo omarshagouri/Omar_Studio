@@ -6,13 +6,12 @@ function check(condition) {
 }
 
 async function googleToken(env, read) {
-  const workspace = env.WM_WORKSPACE
-  check(workspace && /^[\w-]+$/.test(workspace) && env.WM_TOKEN)
+  check(env.WM_TOKEN)
+  // Mirror loadCredentials in the deployed f/ampcorex/common/native_data helper.
   const fields = ['client_id', 'client_secret', 'refresh_token']
   const credentials = await Promise.all(fields.map(async field => {
-    const path = env['STUDIO_GOOGLE_' + field.toUpperCase() + '_PATH']
-    check(path && /^[fu]\/[\w-]+(?:\/[\w-]+)+$/.test(path))
-    const value = await read('https://studio.ampcorex.com/api/w/' + workspace + '/variables/get_value/' + path,
+    const path = 'f/ampcorex/config/credentials/studio_google_' + field
+    const value = await read('https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/' + path,
       { headers: { Authorization: 'Bearer ' + env.WM_TOKEN } })
     check(typeof value === 'string' && value.length)
     return [field, value]

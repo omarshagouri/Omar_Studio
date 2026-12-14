@@ -12,6 +12,8 @@ Return HTTP 200 and JSON:
 
 ## Server bindings
 
-The existing Pages backend needs AMPCOREX_SF_ID and AMPCOREX_LF_ID from the private tracker, WM_WORKSPACE, a secret WM_TOKEN restricted to reading the three existing Windmill variables, and their paths in STUDIO_GOOGLE_CLIENT_ID_PATH, STUDIO_GOOGLE_CLIENT_SECRET_PATH and STUDIO_GOOGLE_REFRESH_TOKEN_PATH. Confirm paths against native_data.ts before deployment. Never use an administrator token. The adapter assumes individual Windmill variables. If the helper uses a different storage layout, reconcile it before release.
+The existing Pages backend uses STUDIO_ACCESS_TOKEN and requires private AMPCOREX_SF_ID and AMPCOREX_LF_ID bindings from the tracker plus a secret WM_TOKEN restricted to reading the three Google variables. Never use an administrator token.
+
+Verified against deployed f/ampcorex/common/native_data and variable metadata in workspace ampcorex. The helper lowercases credential names under f/ampcorex/config/credentials/. The backend pins the same three paths ending in studio_google_client_id, studio_google_client_secret and studio_google_refresh_token. No workspace or path overrides are needed.
 
 The service exchanges the existing refresh token at Google and only requests Sheets values:batchGet. It validates the normalized headers at the verified source columns and rejects schema drift. No job or script is run. Before tagging, verify unauthorized access fails and compare the authenticated response with direct reads of both sources.

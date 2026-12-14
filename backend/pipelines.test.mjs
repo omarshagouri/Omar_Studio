@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import { handleRequest } from './service.mjs'
 
 const env = {
-  STUDIO_ACCESS_TOKEN: 'x'.repeat(32), WM_TOKEN: 'windmill', WM_WORKSPACE: 'test',
-  STUDIO_GOOGLE_CLIENT_ID_PATH: 'f/test/id', STUDIO_GOOGLE_CLIENT_SECRET_PATH: 'f/test/secret',
-  STUDIO_GOOGLE_REFRESH_TOKEN_PATH: 'f/test/refresh', AMPCOREX_SF_ID: 'short', AMPCOREX_LF_ID: 'long',
+  STUDIO_ACCESS_TOKEN: 'x'.repeat(32), WM_TOKEN: 'windmill',
+  AMPCOREX_SF_ID: 'short', AMPCOREX_LF_ID: 'long',
 }
 function call(provider, method = 'GET', token = env.STUDIO_ACCESS_TOKEN) {
   return handleRequest(new Request('https://example.org/v1/ampcorex/pipelines', {
@@ -26,10 +25,12 @@ function mock(change = () => {}) {
     assert.equal(options.redirect, 'error')
     if (typeof url === 'string') {
       if (url === 'https://oauth2.googleapis.com/token') {
-        assert.equal(options.body.get('refresh_token'), 'refresh')
+        for (const key of ['client_id', 'client_secret', 'refresh_token']) {
+          assert.equal(options.body.get(key), 'studio_google_' + key)
+        }
         return Response.json({ access_token: 'google' })
       }
-      assert.ok(url.startsWith('https://studio.ampcorex.com/api/w/test/variables/get_value/f/test/'))
+      assert.ok(url.startsWith('https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/f/ampcorex/config/credentials/'))
       assert.equal(options.headers.Authorization, 'Bearer windmill')
       return Response.json(url.split('/').pop())
     }
