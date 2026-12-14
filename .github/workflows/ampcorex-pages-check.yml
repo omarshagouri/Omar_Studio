@@ -57,14 +57,14 @@ jobs:
           }
           JS
       - name: Deploy approved backend to existing production only
-        if: github.event.before == '54187794990622c20fc443aa3ea554fdb0b90837' && github.run_attempt == '1'
+        if: github.event.before == '4eb60a6113e42def7104f623f80a516e3282ba11' && github.run_attempt == '1'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          SOURCE: '54187794990622c20fc443aa3ea554fdb0b90837'
+          SOURCE: ${{ github.sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
           git archive "$SOURCE" backend | tar -x -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/backend"
           node --test ./*.test.mjs
@@ -80,6 +80,7 @@ jobs:
           const d = result.canonical_deployment
           console.log('Canonical deployment', d.id, d.deployment_trigger.metadata.commit_hash)
           if (d.latest_stage.status !== 'success') throw Error('Deployment not ready')
+          if (d.deployment_trigger.metadata.commit_hash !== process.env.GITHUB_SHA) throw Error('Unexpected deployment')
           const vars = result.deployment_configs.production.env_vars
           if (!['WM_TOKEN','OPENAI_API_KEY','STUDIO_ACCESS_TOKEN'].every(k => vars[k])) throw Error('Binding missing')
           const get = path => fetch('https://ampcorex-omar-api.pages.dev' + path, {redirect:'error'})

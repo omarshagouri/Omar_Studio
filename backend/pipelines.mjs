@@ -56,12 +56,14 @@ async function sheet(format, id, token, read) {
 }
 
 export async function pipelines(request, authorized, env, provider) {
+  const trace = {}
   const reply = (body, status) => Response.json(body, { status, headers: {
+    ...(status >= 400 && trace.stage ? { 'x-dashboard-check': trace.stage } : {}),
     'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
   } })
   if (!authorized && request.method === 'GET') {
     const token = request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/)?.[1]
-    authorized = await verifyDashboardIdentity(token, provider)
+    authorized = await verifyDashboardIdentity(token, provider, trace)
   }
   if (!authorized) return reply({ error: 'Unauthorized' }, 401)
   if (request.method !== 'GET') return reply({ error: 'Method not allowed' }, 405)
@@ -69,14 +71,17 @@ export async function pipelines(request, authorized, env, provider) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 17000)
   async function read(url, options) {
-    const response = await provider(url, { ...options, redirect: 'error', signal: controller.signal })
+    const response = await provider(url, { ...options, redirect: 'manual', signal: controller.signal })
     check(response.ok)
     return response.json()
   }
   try {
+    trace.stage = 'sources'
     const ids = await Promise.all(['sf_pipeline_id', 'lf_pipeline_id'].map(name => variable(env, read, name)))
     check(ids[0] !== ids[1] && ids.every(id => /^[\w-]+$/.test(id)))
+    trace.stage = 'google-auth'
     const token = await googleToken(env, read)
+    trace.stage = 'sheets'
     const sources = await Promise.all([sheet('SF', ids[0], token, read), sheet('LF', ids[1], token, read)])
     return reply({ syncedAt: new Date().toISOString(), tabs: sources.flat() }, 200)
   } catch {

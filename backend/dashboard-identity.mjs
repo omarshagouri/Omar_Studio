@@ -6,8 +6,9 @@ const ref = 'refs/heads/feat/ampcorex-live-dashboard'
 export const audience = 'https://ampcorex-omar-api.pages.dev/v1/ampcorex/pipelines'
 
 // Only the production check workflow may use this identity, only for the dashboard GET.
-export async function verifyDashboardIdentity(token, provider = fetch) {
+export async function verifyDashboardIdentity(token, provider = fetch, trace = {}) {
   if (!token || token.length > 16384) return false
+  trace.stage = 'claims'
   try {
     const parts = token.split('.')
     if (parts.length !== 3) return false
@@ -24,15 +25,19 @@ export async function verifyDashboardIdentity(token, provider = fetch) {
         c.workflow_sha !== c.sha || !/^[a-f0-9]{40}$/.test(c.sha) ||
         ![c.iat, c.nbf, c.exp].every(Number.isInteger) || c.iat > now + 15 ||
         c.nbf > now || c.exp <= now || c.exp <= c.iat || c.exp - c.iat > 600) return false
+    trace.stage = 'keys'
     const response = await provider(issuer + '/.well-known/jwks', {
-      redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { Accept: 'application/json', 'User-Agent': 'Omar-Studio' }, redirect: 'manual', signal: AbortSignal.timeout(5000),
     })
     if (!response.ok) return false
+    trace.stage = 'key-selection'
     const jwk = (await response.json()).keys.find(k => k.kid === kid && k.kty === 'RSA' && k.use === 'sig')
     if (!jwk) return false
-    const key = await crypto.subtle.importKey('jwk', jwk, {
+    trace.stage = 'key-import'
+    const key = await crypto.subtle.importKey('jwk', { kty: 'RSA', n: jwk.n, e: jwk.e }, {
       name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256',
     }, false, ['verify'])
+    trace.stage = 'signature'
     return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, Buffer.from(signature, 'base64url'), Buffer.from(header + '.' + payload))
   } catch {
     return false

@@ -22,7 +22,7 @@ test('authenticate and enforce GET before provider access', async () => {
 
 function mock(change = () => {}) {
   return async (url, options) => {
-    assert.equal(options.redirect, 'error')
+    assert.equal(options.redirect, 'manual')
     if (typeof url === 'string') {
       if (url === 'https://oauth2.googleapis.com/token') {
         for (const key of ['client_id', 'client_secret', 'refresh_token']) {

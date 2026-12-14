@@ -28,7 +28,8 @@ if (!await verifyDashboardIdentity(value)) {
 console.log('Verified GitHub signature, workflow scope and expiry')
 if (!process.argv.includes('--identity-only')) {
   const response = await fetch(audience, options(value))
-  if (!response.ok) throw Error('Dashboard HTTP ' + response.status)
+  const stage = response.headers.get('x-dashboard-check')
+  if (!response.ok) throw Error('Dashboard HTTP ' + response.status + ' at ' + (/^[a-z-]{1,20}$/.test(stage ?? '') ? stage : 'unknown'))
   if (response.headers.has('access-control-allow-origin') || response.headers.get('cache-control') !== 'private, no-store') {
     throw Error('Unexpected response policy')
   }
