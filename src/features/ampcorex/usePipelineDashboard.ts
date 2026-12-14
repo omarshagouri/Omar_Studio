@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { useIsFocused } from '@react-navigation/native'
 import { useMeetingSession } from '../meetings/session'
+import type { Connection } from '../../workspace/api'
 import { fetchPipelineSnapshot, loadPipelineCache, pipelineNativeAvailable, pipelineRefreshMs, savePipelineCache } from './pipelineClient'
 import { isPipelineStale, type PipelineSnapshot } from './pipeline'
 
-type ViewState = { snapshot: PipelineSnapshot | null; refreshing: boolean; error: string; cached: boolean }
-const initial: ViewState = { snapshot: null, refreshing: false, error: '', cached: false }
+type ViewState = { connection: Connection | null; snapshot: PipelineSnapshot | null; refreshing: boolean; error: string; cached: boolean; cacheWarning: string }
+const initial: ViewState = { connection: null, snapshot: null, refreshing: false, error: '', cached: false, cacheWarning: '' }
 export function usePipelineDashboard(enabled: boolean) {
   const { connection, connectionStatus } = useMeetingSession()
   const focused = useIsFocused()
@@ -21,8 +22,6 @@ export function usePipelineDashboard(enabled: boolean) {
     let hydrated = false
     let requested = false
     const current = { url: connection.url, token: connection.token }
-    setView(initial)
-    setClock(Date.now())
     if (!enabled || !focused || !connected) {
       refreshRef.current = () => {}
       return
@@ -40,9 +39,9 @@ export function usePipelineDashboard(enabled: boolean) {
         const snapshot = await fetchPipelineSnapshot(current, controller.signal)
         if (closed || controller.signal.aborted) return
         setClock(Date.now())
-        setView({ snapshot, refreshing: false, error: '', cached: false })
+        setView({ connection: current, snapshot, refreshing: false, error: '', cached: false, cacheWarning: '' })
         try { await savePipelineCache(current, snapshot) }
-        catch { if (!closed) setView(previous => ({ ...previous, error: 'Live data loaded, but offline storage could not be updated.' })) }
+        catch { if (!closed) setView(previous => ({ ...previous, cacheWarning: 'Live data loaded, but offline storage could not be updated.' })) }
       } catch (reason) {
         if (!closed) {
           const message = timedOut ? 'Production refresh timed out.' : reason instanceof Error ? reason.message : 'Production refresh failed.'
@@ -58,7 +57,8 @@ export function usePipelineDashboard(enabled: boolean) {
     void (async () => {
       const cached = await loadPipelineCache(current)
       if (closed) return
-      if (cached) setView({ snapshot: cached, refreshing: false, error: '', cached: true })
+      setClock(Date.now())
+      setView({ ...initial, connection: current, snapshot: cached, cached: !!cached })
       hydrated = true
       if (requested || AppState.currentState === 'active') void update()
     })()
@@ -74,7 +74,9 @@ export function usePipelineDashboard(enabled: boolean) {
       clearInterval(interval)
     }
   }, [enabled, focused, connected, connection.url, connection.token])
-  const snapshot = connected ? view.snapshot : null
-  return { ...view, snapshot, connected, connectionStatus, available: pipelineNativeAvailable, refresh,
-    stale: !!snapshot && (view.cached || !!view.error || isPipelineStale(snapshot.syncedAt, clock)) }
+  const sameConnection = connected && view.connection?.url === connection.url && view.connection.token === connection.token
+  const visible = sameConnection ? view : initial
+  const snapshot = visible.snapshot
+  return { ...visible, snapshot, connected, connectionStatus, available: pipelineNativeAvailable, refresh,
+    stale: !!snapshot && (visible.cached || !!visible.error || isPipelineStale(snapshot.syncedAt, clock)) }
 }
