@@ -1,7 +1,7 @@
 import { fetch } from 'expo/fetch'
 import { File } from 'expo-file-system'
 
-export type Connection = { url: string; token: string }
+export type Connection = { url: string; token: string; cacheId?: string }
 export type Notes = { summary: string; decisions: string[]; actions: string[] }
 export type AnalysisKind = 'meeting' | 'task' | 'general'
 export const defaultBackend = 'https://ampcorex-omar-api.pages.dev'

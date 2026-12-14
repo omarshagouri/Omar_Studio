@@ -5,7 +5,7 @@ import { normalizeBackendUrl, type Connection } from '../../workspace/api'
 import { device } from '../../workspace/native'
 import { decodePipelineSnapshot, type PipelineSnapshot } from './pipeline'
 
-const cacheKey = 'omar-studio.ampcorex-pipelines.v1'
+const cacheKey = 'omar-studio.ampcorex-pipelines.v2'
 export const pipelineNativeAvailable = Platform.OS === 'ios' && !!device
 export const pipelineRefreshMs = 60_000
 
@@ -14,15 +14,15 @@ export async function loadPipelineCache(connection: Connection): Promise<Pipelin
   try {
     const stored = await AsyncStorage.getItem(cacheKey)
     if (!stored) return null
-    const value = JSON.parse(stored) as { endpoint?: string; snapshot?: unknown }
-    if (value.endpoint !== normalizeBackendUrl(connection.url)) return null
+    const value = JSON.parse(stored) as { endpoint?: string; cacheId?: string; snapshot?: unknown }
+    if (value.cacheId !== connection.cacheId || value.endpoint !== normalizeBackendUrl(connection.url)) return null
     return decodePipelineSnapshot(value.snapshot)
   } catch { return null }
 }
 
 export async function savePipelineCache(connection: Connection, snapshot: PipelineSnapshot) {
   if (!pipelineNativeAvailable || !connection.token) return
-  await AsyncStorage.setItem(cacheKey, JSON.stringify({ endpoint: normalizeBackendUrl(connection.url), snapshot }))
+  await AsyncStorage.setItem(cacheKey, JSON.stringify({ cacheId: connection.cacheId, endpoint: normalizeBackendUrl(connection.url), snapshot }))
 }
 
 export async function fetchPipelineSnapshot(connection: Connection, signal: AbortSignal): Promise<PipelineSnapshot> {

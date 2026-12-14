@@ -21,7 +21,7 @@ export function usePipelineDashboard(enabled: boolean) {
     let pending: AbortController | null = null
     let hydrated = false
     let requested = false
-    const current = { url: connection.url, token: connection.token }
+    const current = { cacheId: connection.cacheId, url: connection.url, token: connection.token }
     if (!enabled || !focused || !connected) {
       refreshRef.current = () => {}
       return
@@ -73,8 +73,8 @@ export function usePipelineDashboard(enabled: boolean) {
       app.remove()
       clearInterval(interval)
     }
-  }, [enabled, focused, connected, connection.url, connection.token])
-  const sameConnection = connected && view.connection?.url === connection.url && view.connection.token === connection.token
+  }, [enabled, focused, connected, connection.url, connection.token, connection.cacheId])
+  const sameConnection = connected && view.connection?.url === connection.url && view.connection.token === connection.token && view.connection.cacheId === connection.cacheId
   const visible = sameConnection ? view : initial
   const snapshot = visible.snapshot
   return { ...visible, snapshot, connected, connectionStatus, available: pipelineNativeAvailable, refresh,

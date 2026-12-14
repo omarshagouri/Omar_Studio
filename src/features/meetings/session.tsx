@@ -133,7 +133,7 @@ export function MeetingProvider({ children }: PropsWithChildren) {
         if (!url || typeof value?.token !== 'string' || !/^[!-~]{32,256}$/.test(value.token)) {
           throw new Error('Invalid saved backend connection.')
         }
-        setConnection({ url, token: value.token })
+        setConnection({ url, token: value.token, cacheId: value.cacheId })
         setConnectionStatus('saved')
       } catch {
         if (isCurrent()) setConnectionStatus('unavailable')
@@ -177,9 +177,10 @@ export function MeetingProvider({ children }: PropsWithChildren) {
     },
     connect: async value => {
       if (!device) throw new Error('Keychain is unavailable in this build.')
-      await device.writeConnection(value ? JSON.stringify(value) : null)
+      const saved = value ? { ...value, cacheId: makeId() } : null
+      await device.writeConnection(saved ? JSON.stringify(saved) : null)
       connectionRevision.current++
-      setConnection(value ?? emptyConnection)
+      setConnection(saved ?? emptyConnection)
       setConnectionStatus(value ? 'saved' : 'missing')
     },
     createNotes: async title => {
