@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { consolidatePipelines, decodePipelineSnapshot, isPipelineStale, filterPipeline, pipelineKey, pipelineTabs, summarizePipeline, type PipelineTab, type PipelineFormat, type PipelineTabName } from '../src/features/ampcorex/pipeline.ts'
+import { analyzePipeline, consolidatePipelines, decodePipelineSnapshot, isPipelineStale, filterPipeline, pipelineKey, pipelineTabs, summarizePipeline, type PipelineTab, type PipelineFormat, type PipelineTabName } from '../src/features/ampcorex/pipeline.ts'
 
 function tab(format: PipelineFormat, name: PipelineTabName, rows: unknown[][]): PipelineTab {
   return { format, tab: name, rows: [['ID', name === 'Scored' ? 'Topic' : 'Title', 'Date', 'Score', format === 'LF' && name === 'Thumbnail' ? 'Assembled' : 'Status', 'ignored', 'Cost usd'], ...rows.map(r => [...r.slice(0, 5), '', r[5]])] }
@@ -83,4 +83,59 @@ test('prototype-like unexpected statuses are review records', () => {
   for (const status of ['constructor', 'toString', '__proto__']) {
     assert.equal(consolidatePipelines([tab('SF', 'Scored', [row('AX-096-SF', status)])]).records[0].state, 'review')
   }
+})
+
+test('analytics sums latest cumulative costs once per consolidated video and separates formats', () => {
+  const { records } = consolidatePipelines([
+    ...through('SF', 'AX-096-SF', 4, 'Thumbnail', 0.25),
+    ...through('LF', 'AX-LF-011', 7, 'Published', 1.5),
+  ])
+  const a = analyzePipeline(records)
+  assert.deepEqual(a.cost, { records: 2, known: 2, missing: 0, totalUsd: 1.75 })
+  assert.deepEqual(a.formats, [
+    { format: 'SF', records: 1, known: 1, missing: 0, totalUsd: 0.25 },
+    { format: 'LF', records: 1, known: 1, missing: 0, totalUsd: 1.5 },
+  ])
+  assert.deepEqual(a.publishedCost, { records: 1, known: 1, missing: 0, totalUsd: 1.5 })
+  assert.equal(a.unpublished, 1)
+  assert.deepEqual(a.highestStages, ['Thumbnail'])
+})
+test('analytics distinguishes zero cost, missing cost and no records', () => {
+  const { records } = consolidatePipelines([tab('SF', 'Scored', [
+    row('AX-095-SF', 'Wait', 0), row('AX-096-SF', 'Wait', ''),
+  ])])
+  assert.deepEqual(analyzePipeline(records).cost, { records: 2, known: 1, missing: 1, totalUsd: 0 })
+  assert.deepEqual(analyzePipeline(records.filter(record => record.costUsd === null)).cost,
+    { records: 1, known: 0, missing: 1, totalUsd: null })
+  const empty = analyzePipeline([])
+  assert.equal(empty.cost.totalUsd, null)
+  assert.equal(empty.unpublished, 0)
+  assert.deepEqual(empty.highestStages, [])
+})
+test('analytics accounts for all unpublished states at the latest actual stage and excludes published', () => {
+  const { records } = consolidatePipelines([
+    ...through('SF', 'AX-093-SF', 0, 'Scored', 0),
+    ...through('SF', 'AX-094-SF', 0, 'Wait', 0),
+    ...through('SF', 'AX-095-SF', 7, 'Done', 1),
+    ...through('LF', 'AX-LF-011', 7, 'Not good', 1),
+    ...through('LF', 'AX-LF-012', 7, 'Published', 1),
+  ])
+  const a = analyzePipeline(records)
+  assert.equal(a.unpublished, 4)
+  assert.equal(a.stages.reduce((sum, stage) => sum + stage.total, 0), 4)
+  assert.deepEqual(a.stages[0], { tab: 'Scored', stage: 'Research', total: 2, active: 1, waiting: 1, completed: 0, review: 0 })
+  assert.deepEqual(a.stages[7], { tab: 'Covered', stage: 'Final Assembly', total: 2, active: 0, waiting: 0, completed: 1, review: 1 })
+  assert.deepEqual(a.highestStages, ['Research', 'Final Assembly'])
+})
+test('analytics honors selected format and treats invalid or excluded records conservatively', () => {
+  const { records } = consolidatePipelines([
+    tab('SF', 'Scored', [row('AX-091-SF', 'Wait', 50), row('AX-093-SF', 'Wait', 'bad')]),
+    tab('LF', 'Scored', [row('AX-LF-013', 'Wait', 0.125)]),
+  ])
+  const selected = filterPipeline(records, 'SF', 'all', '')
+  const a = analyzePipeline(selected)
+  assert.equal(a.cost.records, 1)
+  assert.equal(a.cost.known, 0)
+  assert.equal(a.cost.totalUsd, null)
+  assert.equal(a.formats[1].records, 0)
 })

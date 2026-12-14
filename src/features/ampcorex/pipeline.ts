@@ -211,3 +211,46 @@ export function isPipelineStale(syncedAt: string, now = Date.now()) {
   const time = Date.parse(syncedAt)
   return !Number.isFinite(time) || time > now + 60000 || now - time >= pipelineStaleMs
 }
+
+export type PipelineCostCoverage = {
+  records: number
+  known: number
+  missing: number
+  totalUsd: number | null
+}
+
+function costCoverage(records: PipelineRecord[]): PipelineCostCoverage {
+  // Costs are already consolidated cumulative amounts; never sum source-stage rows.
+  const known = records.flatMap(record =>
+    record.costUsd !== null && Number.isFinite(record.costUsd) && record.costUsd >= 0 ? [record.costUsd] : [])
+  return {
+    records: records.length, known: known.length, missing: records.length - known.length,
+    totalUsd: known.length ? known.reduce((sum, cost) => sum + cost, 0) : null,
+  }
+}
+
+/** Snapshot analytics only: not a historical throughput or accounting report. */
+export function analyzePipeline(records: PipelineRecord[]) {
+  const unpublished = records.filter(record => record.state !== 'published')
+  const stages = pipelineTabs.map((tab, index) => {
+    const atStage = unpublished.filter(record => record.stage === tab)
+    return {
+      tab, stage: pipelineStages[index], total: atStage.length,
+      active: atStage.filter(record => record.state === 'active').length,
+      waiting: atStage.filter(record => record.state === 'waiting').length,
+      completed: atStage.filter(record => record.state === 'completed').length,
+      review: atStage.filter(record => record.state === 'review').length,
+    }
+  })
+  const highest = Math.max(0, ...stages.map(stage => stage.total))
+  return {
+    cost: costCoverage(records),
+    publishedCost: costCoverage(records.filter(record => record.state === 'published')),
+    formats: (['SF', 'LF'] as const).map(format => ({
+      format, ...costCoverage(records.filter(record => record.format === format)),
+    })),
+    unpublished: unpublished.length,
+    stages,
+    highestStages: highest > 0 ? stages.filter(stage => stage.total === highest).map(stage => stage.stage) : [],
+  }
+}
