@@ -9,7 +9,7 @@ const base = 'https://private-backend.example'
 const endpoint = (path, body, type, auth = token) => new Request(base + path, {
   method: 'POST', headers: { authorization: 'Bearer ' + auth, 'content-type': type }, body,
 })
-const textRequest = (kind = 'meeting', prompt) => endpoint('/v1/analyze', JSON.stringify({ kind, text: 'Ada will send the plan Friday.', prompt }), 'application/json')
+const textRequest = (kind = 'meeting', prompt, systemPrompt) => endpoint('/v1/analyze', JSON.stringify({ kind, text: 'Ada will send the plan Friday.', prompt, systemPrompt }), 'application/json')
 const recorderFile = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 77, 52, 65, 32])
 const speechGuidance = 'Names and terms include Ålesund and Q&A.'
 const summaryGuidance = 'Lead with next steps and include dates.'
@@ -71,27 +71,38 @@ test('uses a common analysis contract and filters provider metadata', async () =
   assert.deepEqual(await response.json(), { summary: 'Review the plan.', decisions: [], actions: ['Ada sends the plan Friday.'] })
 })
 
-test('uses the edited meeting summary prompt in a text-only request and retains the required format', async () => {
-  const response = await handleRequest(textRequest('meeting', summaryGuidance), env, async (url, options) => {
+test('uses the full meeting summary prompt verbatim and constrains the OpenAI response independently', async () => {
+  const fullPrompt = '  ' + summaryGuidance + '\n'
+  const response = await handleRequest(textRequest('meeting', undefined, fullPrompt), env, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/chat/completions')
     assert.equal(options.headers['Content-Type'], 'application/json')
     const body = JSON.parse(options.body)
-    assert.match(body.messages[0].content, /JSON object/)
-    assert(body.messages[0].content.endsWith(summaryGuidance))
+    assert.equal(body.messages[0].content, fullPrompt)
+    assert.equal(body.response_format.type, 'json_schema')
+    assert.deepEqual(body.response_format.json_schema.schema.required, ['summary', 'decisions', 'actions'])
     assert.deepEqual(JSON.parse(body.messages[1].content), { kind: 'meeting', text: 'Ada will send the plan Friday.' })
     return Response.json({ choices: [{ message: { content: '{"summary":"Planning","decisions":[],"actions":[]}' } }] })
   })
   assert.equal(response.status, 200)
-  const oversized = await handleRequest(textRequest('meeting', 'a'.repeat(2001)), env, assert.fail)
+  const oversized = await handleRequest(textRequest('meeting', undefined, 'a'.repeat(2501)), env, assert.fail)
   assert.equal(oversized.status, 400)
 })
 
 test('returns a safe retryable failure and hides provider error details', async () => {
-  const failed = await handleRequest(textRequest(), env, async () => new Response('private provider diagnostics', { status: 500 }))
+  const failed = await handleRequest(textRequest('meeting', summaryGuidance), env, async (_url, options) => {
+    const body = JSON.parse(options.body)
+    assert.match(body.messages[0].content, /JSON object/)
+    assert(body.messages[0].content.endsWith(summaryGuidance))
+    return new Response('private provider diagnostics', { status: 500 })
+  })
   assert.equal(failed.status, 502)
   assert.doesNotMatch(await failed.text(), /private provider diagnostics/)
-  const malformed = await handleRequest(textRequest(), env, async () => Response.json({ choices: [] }))
+  const malformed = await handleRequest(textRequest('meeting', undefined, ''), env, async (_url, options) => {
+    assert.equal(JSON.parse(options.body).messages[0].content, '')
+    return Response.json({ choices: [] })
+  })
   assert.equal(malformed.status, 502)
+  assert.match((await malformed.json()).error, /full summary prompt in Settings/)
 })
 
 test('an authenticated meeting can fall back to Cloudflare without advancing on silence or exposing upstream details', async () => {
@@ -104,8 +115,7 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
       assert.equal(input.initial_prompt, speechGuidance)
       return { text: 'Ada sender budsjettet på fredag.', transcription_info: { language: 'no' } }
     }
-    assert.match(input.messages[0].content, /summary .*decisions .*actions/)
-    assert(input.messages[0].content.endsWith(summaryGuidance))
+    assert.equal(input.messages[0].content, summaryGuidance)
     return { response: '```json\n{"summary":"Ada sender budsjettet.","decisions":[],"actions":["Send budsjettet på fredag."]}\n```' }
   } } }
   const optIn = request => {
@@ -117,7 +127,7 @@ test('an authenticated meeting can fall back to Cloudflare without advancing on 
   audio.headers.set('x-omar-transcription-prompt', encodeURIComponent(speechGuidance))
   const speech = await handleRequest(audio, aiEnv, rejected)
   assert.deepEqual(await speech.json(), { text: 'Ada sender budsjettet på fredag.', provider: 'cloudflare', language: 'no' })
-  const summary = await handleRequest(optIn(textRequest('meeting', summaryGuidance)), aiEnv, async () => { throw new TypeError('connection failure') })
+  const summary = await handleRequest(optIn(textRequest('meeting', undefined, summaryGuidance)), aiEnv, async () => { throw new TypeError('connection failure') })
   assert.equal((await summary.json()).provider, 'cloudflare')
   assert.equal((await handleRequest(textRequest(), aiEnv, rejected)).status, 502)
   assert.equal((await handleRequest(optIn(textRequest('task')), aiEnv, rejected)).status, 502)

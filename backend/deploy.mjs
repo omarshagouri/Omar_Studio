@@ -167,7 +167,8 @@ let smokeOrigin = origin
       if (!matchesLanguage) console.log(`::warning title=Norwegian language detection::The synthetic recording was labeled ${detected}; automatic detection with human audio remains unverified.`)
       stage = `${fixture.name} summary`
       const summary = await smokeRequest('/v1/analyze', 'application/json', JSON.stringify({
-        kind: 'meeting', text: transcript.value.text, prompt: 'Write a brief summary in the language of the transcript. Include deadlines that were mentioned.',
+        kind: 'meeting', text: transcript.value.text,
+        systemPrompt: 'Write in the language of the transcript. State important deadlines. Return one JSON object with summary (string), decisions (array of strings), and actions (array of strings).',
       }))
       requireSmokeSuccess(summary, stage)
       if (summary.value?.provider === 'cloudflare') usedBackup = true
@@ -176,7 +177,7 @@ let smokeOrigin = origin
     }
     const mode = accessToken ? 'via the production URL' : 'via an authenticated Pages test deployment using the production code'
     const providers = usedBackup ? ' Cloudflare AI handled at least one request.' : ' OpenAI handled all requests.'
-    console.log(`::notice title=Meeting AI verified::English and Norwegian test audio were transcribed and summarized with custom prompts ${mode}.${providers}`)
+    console.log(`::notice title=Meeting AI verified::English and Norwegian test audio were transcribed and summarized with a fully custom summary prompt ${mode}.${providers}`)
   } catch (error) {
     const detail = stage.endsWith('transcription') || stage.endsWith('summary')
       ? error.message
