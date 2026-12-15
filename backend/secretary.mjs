@@ -118,7 +118,7 @@ export async function secretary(request,authorized,env,provider,readiness=false,
     try{
       if(request.headers.get('content-type')?.split(';')[0]!=='application/json')return response({error:'Expected JSON'},415)
       input=JSON.parse((await readBody(request,8192)).toString('utf8'))
-      if(!input||Object.keys(input).length!==2||!requestPattern.test(input.requestId)||!text(input.prompt,3000)||input.prompt!==input.prompt.trim())return response({error:'Enter a valid request of up to 3,000 characters.'},400)
+      if(!input||Object.keys(input).length!==2||typeof input.requestId!=='string'||!requestPattern.test(input.requestId)||!text(input.prompt,3000)||input.prompt!==input.prompt.trim())return response({error:'Enter a valid request of up to 3,000 characters.'},400)
     }catch(error){return response({error:'Invalid or oversized request.'},error?.status===413?413:400)}
   }
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),22000)

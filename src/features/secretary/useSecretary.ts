@@ -5,7 +5,7 @@ import { useIsFocused } from '@react-navigation/native'
 import { useMeetingSession } from '../meetings/session'
 import { normalizeBackendUrl,type Connection } from '../../workspace/api'
 import { decodeSecretarySnapshot,previewSecretary,type SecretarySnapshot } from './snapshot'
-type Result={connection:Connection;snapshot:SecretarySnapshot|null;error:string}
+type Result={connection:Connection;attempt:number;snapshot:SecretarySnapshot|null;error:string}
 async function request(connection:Connection,signal:AbortSignal,input?:{requestId:string;prompt:string}){
   const base=normalizeBackendUrl(connection.url)
   if(!base||!connection.token)throw Error('Saved connection unavailable.')
@@ -26,7 +26,6 @@ export function useSecretary(){
   const focused=useIsFocused()
   const [attempt,setAttempt]=useState(0)
   const [result,setResult]=useState<Result|null>(null)
-  const [loading,setLoading]=useState(false)
   const [sending,setSending]=useState(false)
   const sendLock=useRef(false)
   const active=useRef<AbortController|null>(null)
@@ -37,23 +36,22 @@ export function useSecretary(){
   const visible=preview?previewSecretary:same&&focused?result?.snapshot??null:null
   const refresh=useCallback(()=>setAttempt(n=>n+1),[])
   useEffect(()=>{
-    if(!connected||!focused||sending)return
+    if(!connected||!focused||sendLock.current)return
     const current={url:connection.url,token:connection.token,cacheId:connection.cacheId}
     const controller=new AbortController()
     active.current=controller
     let closed=false
     const timer=setTimeout(()=>controller.abort(),27000)
-    setLoading(true)
     void(async()=>{
       try{
         const snapshot=await request(current,controller.signal)
-        if(!closed&&!controller.signal.aborted)setResult({connection:current,snapshot,error:''})
+        if(!closed&&active.current===controller&&!controller.signal.aborted)setResult({connection:current,attempt,snapshot,error:''})
       }catch{
-        if(!closed)setResult(prev=>({connection:current,snapshot:prev?.connection.token===current.token&&prev.connection.url===current.url&&prev.connection.cacheId===current.cacheId?prev.snapshot:null,error:'Could not refresh Secretary. Displayed results may be outdated.'}))
-      }finally{clearTimeout(timer);if(!closed)setLoading(false)}
+        if(!closed&&active.current===controller)setResult(prev=>({connection:current,attempt,snapshot:prev?.connection.token===current.token&&prev.connection.url===current.url&&prev.connection.cacheId===current.cacheId?prev.snapshot:null,error:'Could not refresh Secretary. Displayed results may be outdated.'}))
+      }finally{clearTimeout(timer)}
     })()
     return()=>{closed=true;controller.abort();clearTimeout(timer)}
-  },[connected,focused,connection.url,connection.token,connection.cacheId,attempt,sending])
+  },[connected,focused,connection.url,connection.token,connection.cacheId,attempt])
   useEffect(()=>{
     if(!connected||!focused||sending||!visible?.pendingCount)return
     const timer=setInterval(refresh,60000)
@@ -64,6 +62,7 @@ export function useSecretary(){
     if(!connected||!focused||sendLock.current)throw Error('Secretary is not connected or is already sending.')
     sendLock.current=true
     active.current?.abort()
+    active.current=null
     const controller=new AbortController()
     submission.current=controller
     const current={url:connection.url,token:connection.token,cacheId:connection.cacheId}
@@ -72,8 +71,8 @@ export function useSecretary(){
     try{
       const snapshot=await request(current,controller.signal,input)
       if(controller.signal.aborted)throw Error('Request confirmation unavailable. Refresh or retry the same message.')
-      setResult({connection:current,snapshot,error:''})
+      setResult({connection:current,attempt,snapshot,error:''})
     }finally{clearTimeout(timer);sendLock.current=false;setSending(false)}
   }
-  return {preview,connected,loading:connected&&focused&&(loading||(!same&&!sending)),sending,snapshot:visible,error:preview?'':same?result?.error??'':'',refresh,send}
+  return {preview,connected,loading:connected&&focused&&!sending&&(!same||result?.attempt!==attempt),sending,snapshot:visible,error:preview?'':same?result?.error??'':'',refresh,send}
 }
