@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { Buffer } from 'node:buffer'
 import assert from 'node:assert/strict'
 import { handleRequest } from './service.mjs'
 import { decodeMailbox, fingerprint, secretary } from './secretary.mjs'
