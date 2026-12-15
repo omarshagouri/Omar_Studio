@@ -25,7 +25,16 @@ for (const path of ['/v1/meeting-email-recipient', '/v1/ampcorex/pipelines', '/v
 }
 async function privateRead(target) {
   const response = await get(target, await identity(target))
-  if (!response.ok) throw Error('Private read failed: ' + new URL(target).pathname + ' HTTP ' + response.status)
+  if (!response.ok) {
+    let detail=''
+    if(target===secretaryReadinessAudience&&response.status===502){
+      const diagnostic=await response.json().catch(()=>null)
+      const allowed=['google_credentials','google_refresh','owner_identity','mailbox_lookup','owner_acl','mailbox_read','mailbox_schema','fixture_check','internal']
+      if(allowed.includes(diagnostic?.stage))detail=' stage='+diagnostic.stage
+      if(Number.isInteger(diagnostic?.upstream)&&diagnostic.upstream>=400&&diagnostic.upstream<=599)detail+=' upstream='+diagnostic.upstream
+    }
+    throw Error('Private read failed: '+new URL(target).pathname+' HTTP '+response.status+detail)
+  }
   if (response.headers.get('cache-control') !== 'private, no-store' || response.headers.has('access-control-allow-origin')) throw Error('Unexpected private response policy')
   return response.json()
 }

@@ -65,48 +65,76 @@ function snapshot(box){
   return {syncedAt:new Date().toISOString(),items,pendingCount:open.length,historyLimited:finished.length>historyLimit,
     remaining:Math.max(0,maxRows-1-Math.max(box.requestRows,box.resultRows)),maxOpen}
 }
-async function connect(env,provider,signal){
+// A fingerprint pins both the approved Google owner and the high-entropy mailbox ID.
+// The public repository contains neither identifier. A similarly named file cannot be substituted.
+const mailboxPin='c11ed6c6c161ffeef3fd69e186a6b69097450887a4d73f5a46a2f778f4317e0c'
+const mailboxName='Omar Studio — Secretary Bridge (PoC)'
+const stages=new Set(['google_credentials','google_refresh','owner_identity','mailbox_lookup','owner_acl','mailbox_read','mailbox_schema','fixture_check','mailbox_append','request_validation'])
+export async function fingerprint(owner,id){
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(owner.toLowerCase()+'\n'+id))
+  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
+}
+async function connect(env,provider,signal,setStage,expectedPin){
+  setStage('google_credentials')
   requireCondition(typeof env.WM_TOKEN==='string'&&env.WM_TOKEN.length>0)
   async function read(url,options={}){
     const r=await provider(url,{...options,redirect:'error',signal})
-    if(!r.ok)throw issue(502,'Secretary mailbox could not be reached. Retry or check the private connection.')
+    if(!r.ok)throw Object.assign(issue(502,'Secretary mailbox could not be reached. Retry or check the private connection.'),{upstream:r.status})
     return r.json()
   }
-  const path='https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/f/ampcorex/config/credentials/studio_'
-  const variable=name=>read(path+name,{headers:{Authorization:'Bearer '+env.WM_TOKEN}})
+  const path='https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/f/ampcorex/config/credentials/studio_google_'
   const fields=['client_id','client_secret','refresh_token']
-  const [configValue,...credentials]=await Promise.all([variable('secretary_bridge_config'),...fields.map(n=>variable('google_'+n))])
-  requireCondition(typeof configValue==='string'&&credentials.every(v=>typeof v==='string'&&v.length>0))
-  const config=JSON.parse(configValue)
-  requireCondition(typeof config.sheetId==='string'&&/^[\w-]{20,120}$/.test(config.sheetId)&&typeof config.owner==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.owner))
+  const credentials=await Promise.all(fields.map(name=>read(path+name,{headers:{Authorization:'Bearer '+env.WM_TOKEN}})))
+  requireCondition(credentials.every(v=>typeof v==='string'&&v.length>0))
+  setStage('google_refresh')
   const grant=await read('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams([...fields.map((n,i)=>[n,credentials[i]]),['grant_type','refresh_token']])})
   requireCondition(typeof grant.access_token==='string'&&grant.access_token.length>0)
   const headers={Authorization:'Bearer '+grant.access_token,Accept:'application/json'}
-  const owner=config.owner.toLowerCase()
-  const fileURL='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(config.sheetId)+'?fields=id,mimeType,shared,owners(emailAddress),capabilities(canEdit),permissions(type,role,emailAddress),trashed'
-  const [about,file]=await Promise.all([read('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',{headers}),read(fileURL,{headers})])
-  requireCondition(about.user?.emailAddress?.toLowerCase()===owner&&file.id===config.sheetId&&file.mimeType==='application/vnd.google-apps.spreadsheet'&&file.trashed===false&&file.shared===false&&file.capabilities?.canEdit===true&&
+  setStage('owner_identity')
+  const about=await read('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',{headers})
+  const owner=about.user?.emailAddress?.toLowerCase()
+  requireCondition(typeof owner==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(owner))
+  setStage('mailbox_lookup')
+  const lookup=new URL('https://www.googleapis.com/drive/v3/files')
+  lookup.searchParams.set('q',"name = '"+mailboxName+"' and 'me' in owners and trashed = false and mimeType = 'application/vnd.google-apps.spreadsheet'")
+  lookup.searchParams.set('fields','nextPageToken,files(id)')
+  lookup.searchParams.set('pageSize','10')
+  const candidates=await read(lookup,{headers})
+  requireCondition(!candidates.nextPageToken&&Array.isArray(candidates.files)&&candidates.files.length>0&&candidates.files.length<=10)
+  const matches=[]
+  for(const candidate of candidates.files){
+    if(typeof candidate.id==='string'&&/^[\w-]{20,120}$/.test(candidate.id)&&await fingerprint(owner,candidate.id)===expectedPin)matches.push(candidate.id)
+  }
+  requireCondition(matches.length===1)
+  const sheetId=matches[0]
+  setStage('owner_acl')
+  const fileURL='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(sheetId)+'?fields=id,mimeType,shared,owners(emailAddress),capabilities(canEdit),permissions(type,role,emailAddress),trashed'
+  const file=await read(fileURL,{headers})
+  requireCondition(file.id===sheetId&&file.mimeType==='application/vnd.google-apps.spreadsheet'&&file.trashed===false&&file.shared===false&&file.capabilities?.canEdit===true&&
     file.owners?.length===1&&file.owners[0].emailAddress?.toLowerCase()===owner&&file.permissions?.length===1&&file.permissions[0].type==='user'&&file.permissions[0].role==='owner'&&file.permissions[0].emailAddress?.toLowerCase()===owner)
-  const root='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(config.sheetId)
+  const root='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(sheetId)
   const valuesURL=new URL(root+'/values:batchGet')
   valuesURL.searchParams.append('ranges','Requests!A1:I'+maxRows)
   valuesURL.searchParams.append('ranges','Results!A1:I'+maxRows)
   valuesURL.searchParams.set('valueRenderOption','UNFORMATTED_VALUE')
   async function load(){
+    setStage('mailbox_read')
     const value=await read(valuesURL,{headers})
-    requireCondition(value.spreadsheetId===config.sheetId&&value.valueRanges?.[0]?.range?.startsWith('Requests!')&&value.valueRanges?.[1]?.range?.startsWith('Results!'))
+    setStage('mailbox_schema')
+    requireCondition(value.spreadsheetId===sheetId&&value.valueRanges?.[0]?.range?.startsWith('Requests!')&&value.valueRanges?.[1]?.range?.startsWith('Results!'))
     return decodeMailbox(value)
   }
   async function append(row){
+    setStage('mailbox_append')
     const url=new URL(root+'/values/'+encodeURIComponent('Requests!A1:I'+maxRows)+':append')
     url.searchParams.set('valueInputOption','RAW')
     url.searchParams.set('insertDataOption','OVERWRITE')
     const r=await read(url,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({majorDimension:'ROWS',values:[row]})})
-    requireCondition(r.spreadsheetId===config.sheetId&&r.updates?.updatedRows===1)
+    requireCondition(r.spreadsheetId===sheetId&&r.updates?.updatedRows===1)
   }
   return {load,append}
 }
-export async function secretary(request,authorized,env,provider,readiness=false,readBody){
+export async function secretary(request,authorized,env,provider,readiness=false,readBody,expectedPin=mailboxPin){
   if(readiness&&!authorized&&request.method==='GET'){
     const token=request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/)?.[1]
     authorized=await verifyDashboardIdentity(token,provider,{},secretaryReadinessAudience)
@@ -122,13 +150,16 @@ export async function secretary(request,authorized,env,provider,readiness=false,
     }catch(error){return response({error:'Invalid or oversized request.'},error?.status===413?413:400)}
   }
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),22000)
+  let stage='google_credentials'
+  const setStage=value=>{stage=value}
   try{
-    const bridge=await connect(env,provider,controller.signal)
+    const bridge=await connect(env,provider,controller.signal,setStage,expectedPin)
     let box=await bridge.load()
     if(readiness){
       const fixture=box.items.find(i=>validPoc(i.requestId))
       const verified=fixture?.status==='COMPLETED'&&fixture.processor==='Dot'
-      return response({ownerPrivate:true,mailboxReadable:true,fixtureVerified:verified},verified?200:502)
+      if(!verified)return response({error:'Secretary readiness failed',stage:'fixture_check'},502)
+      return response({ownerPrivate:true,mailboxReadable:true,fixtureVerified:true})
     }
     if(request.method==='POST'){
       const {requestId,prompt}=input
@@ -148,6 +179,7 @@ export async function secretary(request,authorized,env,provider,readiness=false,
     }
     return response(snapshot(box))
   }catch(error){
+    if(readiness)return response({error:'Secretary readiness failed',stage:stages.has(stage)?stage:'internal',...(Number.isInteger(error?.upstream)&&error.upstream>=400&&error.upstream<=599?{upstream:error.upstream}:{})},502)
     return response({error:error?.status===502?error.message:'Secretary mailbox could not be verified. Refresh before retrying.'},502)
   }finally{clearTimeout(timer);controller.abort()}
 }
