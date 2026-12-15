@@ -1,57 +1,82 @@
-import { useState } from 'react'
+import { useRef,useState } from 'react'
 import { Pressable,StyleSheet,View } from 'react-native'
 import { Action,Card,Glyph,Label } from '../../ui/components'
+import { Field,ErrorText,Choice } from '../../ui/Fields'
 import { useStudioTheme } from '../../ui/theme'
+import { makeId } from '../../workspace/model'
 import { useSecretary } from './useSecretary'
-import type { EventRow } from './snapshot'
-
-const tabs=[{id:'calendar',title:'Calendar',icon:'calendar-outline'},{id:'mail',title:'Unread mail',icon:'mail-outline'},{id:'tasks',title:'Google Tasks',icon:'list-outline'}] as const
-const formatDate=(value:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Oslo',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value))
-const formatDay=(value:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'}).format(new Date(value+'T00:00:00Z'))
-function eventTime(e:EventRow){
-  if(e.allDay)return formatDay(e.start)+' · All day'
-  return formatDate(e.start)+' – '+formatDate(e.end)
+import type { DotRequest,RequestStatus } from './snapshot'
+const labels:Record<RequestStatus,string>={PENDING:'Queued',PROCESSING:'Processing',COMPLETED:'Answered',FAILED:'Failed',NEEDS_APPROVAL:'Needs review',REVIEW:'Check result'}
+const formatDate=(v:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Oslo',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v))
+function RequestCard({item}:{item:DotRequest}){
+  const {colors}=useStudioTheme()
+  const [expanded,setExpanded]=useState(false)
+  return <View style={[styles.item,{borderColor:colors.border}]}>
+    <Pressable accessibilityRole="button" accessibilityState={{expanded}} onPress={()=>setExpanded(v=>!v)} style={styles.itemHeader}>
+      <View style={styles.grow}>
+        <Label tone={item.status==='FAILED'||item.status==='REVIEW'?'danger':'accent'} variant="caption">{labels[item.status]} · {formatDate(item.createdAt)}</Label>
+        <Label>{expanded||item.prompt.length<=160?item.prompt:item.prompt.slice(0,157)+'…'}</Label>
+      </View>
+      <Glyph name={expanded?'chevron-up-outline':'chevron-down-outline'} size={19}/>
+    </Pressable>
+    {expanded&&<>
+      {item.answer?<><Label variant="caption" tone="muted">{item.processor} · {item.processedAt?formatDate(item.processedAt):''}</Label><Label>{item.answer}</Label></>:
+        <Label variant="caption" tone="muted">{item.status==='REVIEW'?'Request and result records do not agree. Review the private mailbox.':'Awaiting a verified response from Dot.'}</Label>}
+      <Label variant="caption" tone="muted">{item.requestId}</Label>
+      {item.status==='NEEDS_APPROVAL'&&<Label variant="caption" tone="muted">Discuss the proposed action with Dot directly. Nothing is executed from this queue.</Label>}
+    </>}
+  </View>
 }
 export function LiveSecretaryPanel(){
   const {colors}=useStudioTheme()
-  const live=useSecretary()
-  const [tab,setTab]=useState<(typeof tabs)[number]['id']>('calendar')
+  const bridge=useSecretary()
+  const [draft,setDraft]=useState('')
+  const [submissionError,setSubmissionError]=useState('')
+  const [message,setMessage]=useState('')
+  const [filter,setFilter]=useState<'All'|'Open'|'Answered'>('All')
   const [limit,setLimit]=useState(12)
-  const snapshot=live.snapshot
-  const active=snapshot?.[tab]
+  const retry=useRef<{requestId:string;prompt:string}|null>(null)
+  const locked=useRef(false)
+  const snapshot=bridge.snapshot
+  const done=(i:DotRequest)=>['COMPLETED','FAILED','NEEDS_APPROVAL'].includes(i.status)
+  const items=(snapshot?.items??[]).filter(i=>filter==='All'||(filter==='Open'?!done(i):done(i)))
+  async function submit(){
+    if(locked.current||!bridge.connected||!draft.trim())return
+    locked.current=true
+    setSubmissionError('');setMessage('')
+    const prompt=draft.trim()
+    if(!retry.current||retry.current.prompt!==prompt)retry.current={requestId:'DOT-'+makeId()+'-'+makeId(),prompt}
+    try{
+      await bridge.send(retry.current)
+      retry.current=null;setDraft('');setFilter('All');setMessage('Request queued. Open Dot and ask it to process pending Secretary requests unless you have enabled its automatic schedule.')
+    }catch{setSubmissionError('Request not confirmed. Refresh the queue or retry the same message; do not submit a second copy.')}
+    finally{locked.current=false}
+  }
   return <Card>
     <View style={styles.heading}>
-      <Glyph name="calendar-outline"/>
-      <View style={styles.grow}><Label variant="heading">Personal agenda</Label><Label variant="caption" tone="muted">{live.preview?'Fictional browser preview':'Google · read-only · Europe/Oslo'}</Label></View>
-      {!live.preview&&live.connected&&<Pressable accessibilityRole="button" accessibilityLabel="Refresh personal agenda" disabled={live.loading} onPress={live.refresh} style={[styles.refresh,{backgroundColor:colors.tint}]}><Glyph name="refresh-outline" size={20}/></Pressable>}
+      <Glyph name="chatbubble-ellipses-outline"/>
+      <View style={styles.grow}><Label variant="heading">Ask Dot</Label><Label tone="muted" variant="caption">{bridge.preview?'Fictional browser preview':'Private Secretary · advisory requests'}</Label></View>
+      {!bridge.preview&&bridge.connected&&<Pressable accessibilityRole="button" accessibilityLabel="Refresh Dot requests" disabled={bridge.loading||bridge.sending} onPress={bridge.refresh} style={[styles.refresh,{backgroundColor:colors.tint}]}><Glyph name="refresh-outline" size={20}/></Pressable>}
     </View>
-    {!live.preview&&!live.connected&&<Label tone="muted">Connect the private backend in Settings.</Label>}
-    {live.loading&&<Label tone="muted">Loading personal agenda…</Label>}
-    {!!live.error&&<><Label tone="danger">{live.error}</Label><Action title="Retry" icon="refresh-outline" onPress={live.refresh}/></>}
+    {!bridge.preview&&!bridge.connected&&<Label tone="muted">Connect the private backend in Settings.</Label>}
+    <Label tone="muted" variant="caption">Requests are queued for Dot, not instant chat. Advice only; no emails, events, tasks or other actions are executed from this queue.</Label>
+    <Field label="What do you need help with?" value={draft} onChange={setDraft} multiline maxLength={3000} editable={!bridge.preview&&bridge.connected&&!bridge.sending}/>
+    <Action title={bridge.sending?'Submitting…':'Send to Dot'} icon="send-outline" disabled={bridge.preview||!bridge.connected||bridge.sending||!draft.trim()||!snapshot||snapshot.pendingCount>=snapshot.maxOpen||snapshot.remaining===0} onPress={()=>void submit()}/>
+    <ErrorText message={submissionError||bridge.error}/>
+    {!!message&&<Label tone="muted" variant="caption">{message}</Label>}
+    {bridge.loading&&<Label tone="muted">Refreshing Secretary…</Label>}
     {snapshot&&<>
-      <View style={styles.tabs}>
-        {tabs.map(t=><Pressable key={t.id} accessibilityRole="button" accessibilityState={{selected:tab===t.id}} onPress={()=>{setTab(t.id);setLimit(12)}} style={[styles.tab,{borderColor:tab===t.id?colors.accent:colors.border,backgroundColor:tab===t.id?colors.tint:colors.surface}]}>
-          <Glyph name={t.icon} size={19}/><Label variant="caption" tone={tab===t.id?'accent':'muted'}>{t.title}</Label>
-          <Label variant="heading">{snapshot[t.id].status==='ok'?String(snapshot[t.id].items.length)+(snapshot[t.id].limited?'+':''):'—'}</Label>
-        </Pressable>)}
+      <View style={styles.stats}>
+        <View style={[styles.stat,{backgroundColor:colors.tint}]}><Label variant="heading" tone="accent">{snapshot.pendingCount}</Label><Label variant="caption" tone="muted">Open requests</Label></View>
+        <View style={[styles.stat,{backgroundColor:colors.tint}]}><Label variant="heading" tone="accent">{snapshot.items.filter(done).length}{snapshot.historyLimited?'+':''}</Label><Label variant="caption" tone="muted">Recent results</Label></View>
       </View>
-      <Label variant="caption" tone="muted">{tab==='calendar'?'Primary calendar · next 30 days':tab==='mail'?'Unread inbox · up to 15 recent messages':'Open tasks · first 10 lists'}</Label>
-      {active?.status==='unavailable'&&<Label tone="danger">This source could not be read. Other sources remain available.</Label>}
-      {active?.status==='ok'&&!active.items.length&&<Label tone="muted">Nothing to show in this view.</Label>}
-      {tab==='calendar'&&snapshot.calendar.items.slice(0,limit).map(e=><View key={e.id} style={[styles.item,{borderColor:colors.border}]}>
-        <Label>{e.title}</Label><Label tone="muted" variant="caption">{eventTime(e)}</Label>
-        <Label variant="caption" tone={e.reminderMinutes?.length===0?'danger':'muted'}>{e.reminderMinutes===null?'Reminder setting unavailable':e.reminderMinutes.length?'Reminder · '+e.reminderMinutes.map(n=>n+' min before').join(', '):'No reminder configured'}</Label>
-      </View>)}
-      {tab==='mail'&&snapshot.mail.items.slice(0,limit).map(m=><View key={m.id} style={[styles.item,{borderColor:colors.border}]}>
-        <Label>{m.subject}</Label><Label variant="caption" tone="muted">{m.sender}{m.received?' · '+formatDate(m.received):''}</Label>
-      </View>)}
-      {tab==='tasks'&&snapshot.tasks.items.slice(0,limit).map(t=><View key={t.id} style={[styles.item,{borderColor:colors.border}]}>
-        <Label>{t.title}</Label><Label variant="caption" tone="muted">{t.list}{t.due?' · Due '+formatDay(t.due):' · No deadline'}</Label>
-      </View>)}
-      {!!active&&active.items.length>limit&&<Action title="Show more" icon="chevron-down-outline" onPress={()=>setLimit(n=>n+20)}/>}
-      {active?.limited&&<Label tone="muted" variant="caption">More records exist at the source; this view is limited.</Label>}
-      <Label tone="muted" variant="caption">{live.preview?'Sample data only':'Read-only · refreshed '+formatDate(snapshot.syncedAt)}</Label>
+      <Choice label="Requests" choices={['All','Open','Answered'] as const} value={filter} onChange={v=>{setFilter(v);setLimit(12)}}/>
+      {!items.length&&<Label tone="muted">No requests in this view.</Label>}
+      {items.slice(0,limit).map(item=><RequestCard key={item.requestId} item={item}/>)}
+      {items.length>limit&&<Action title="Show more" icon="chevron-down-outline" onPress={()=>setLimit(n=>n+20)}/>}
+      {snapshot.historyLimited&&<Label tone="muted" variant="caption">Showing up to 50 recent results and all open requests. Older records stay in the private mailbox.</Label>}
+      <Label tone="muted" variant="caption">{bridge.preview?'Sample data only':'Last refresh '+formatDate(snapshot.syncedAt)+' · '+snapshot.remaining+' mailbox rows available'}</Label>
     </>}
   </Card>
 }
-const styles=StyleSheet.create({heading:{flexDirection:'row',alignItems:'center',gap:10},grow:{flex:1},refresh:{padding:10,borderRadius:12},tabs:{flexDirection:'row',gap:6},tab:{flex:1,borderWidth:1,borderRadius:12,alignItems:'center',paddingVertical:10,paddingHorizontal:3,gap:4},item:{borderTopWidth:StyleSheet.hairlineWidth,paddingVertical:10,gap:4}})
+const styles=StyleSheet.create({heading:{flexDirection:'row',alignItems:'center',gap:10},grow:{flex:1,gap:4},refresh:{padding:10,borderRadius:12},stats:{flexDirection:'row',gap:8},stat:{flex:1,padding:12,borderRadius:12,gap:4},item:{borderTopWidth:StyleSheet.hairlineWidth,paddingVertical:12,gap:8},itemHeader:{flexDirection:'row',gap:10,alignItems:'center'}})

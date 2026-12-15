@@ -1,138 +1,153 @@
+import { createHash } from 'node:crypto'
 import { verifyDashboardIdentity, secretaryReadinessAudience } from './dashboard-identity.mjs'
 
-const googleScopes = ['calendar.events.readonly', 'gmail.metadata', 'tasks.readonly'].map(s => 'https://www.googleapis.com/auth/' + s)
-const gmailRoot = 'https://gmail.googleapis.com/gmail/v1/users/me/'
-const calendarRoot = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
-const taskRoot = 'https://tasks.googleapis.com/tasks/v1/'
-const clean = (value, limit = 240) => typeof value === 'string' ? value.trim().slice(0, limit) : ''
-const validId = v => typeof v === 'string' && v.length > 0 && v.length <= 512
-const dateOnly = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
-const instant = v => typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null
-const reply = (value, status = 200) => Response.json(value, { status, headers: {
-  'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
-} })
-const unavailable = () => ({ status: 'unavailable', items: [], limited: false })
-const ok = (items, limited = false) => ({ status: 'ok', items, limited })
-function list(value, key, max) {
-  const items = value?.[key] ?? []
-  if (!Array.isArray(items) || items.length > max) throw Error('Unexpected source response')
-  return items
+const requestsHeader=['request_id','created_at_utc','type','prompt','nonce','approval_scope','status','source','schema_version']
+const resultsHeader=['request_id','nonce','processed_at_utc','processor','status','answer','departure_local','preparation_local','schema_version']
+const statuses=new Set(['PENDING','PROCESSING','COMPLETED','FAILED','NEEDS_APPROVAL'])
+const terminal=new Set(['COMPLETED','FAILED','NEEDS_APPROVAL'])
+const maxRows=1000
+const maxOpen=20
+const historyLimit=50
+const requestPattern=/^DOT-[a-z0-9-]{10,80}$/
+const noncePattern=/^[a-f0-9]{32}$/
+const timestamp=s=>typeof s==='string' && /^\d{4}-\d{2}-\d{2}T/.test(s) && Number.isFinite(Date.parse(s))
+const text=(s,n)=>typeof s==='string' && s.trim().length>0 && s.length<=n
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+const validPoc=id=>id==='DOT-POC-001'
+const issue=(status,message)=>Object.assign(Error(message),{status})
+const response=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'private, no-store','x-content-type-options':'nosniff'}})
+function requireCondition(condition){if(!condition)throw issue(502,'Secretary mailbox is unavailable or its structure needs attention.')}
+function validateRows(value,header){
+  requireCondition(Array.isArray(value)&&value.length>=1&&value.length<=maxRows&&equal(value[0],header))
+  const rows=value.slice(1).filter(r=>Array.isArray(r)&&r.some(v=>v!==''&&v!=null))
+  requireCondition(rows.every(r=>r.length<=9&&r.every(v=>typeof v==='string')))
+  return rows.map(r=>Array.from({length:9},(_,i)=>r[i]??''))
 }
-function url(base, params) {
-  const out = new URL(base)
-  for (const [key, value] of params) out.searchParams.append(key, String(value))
-  return out
-}
-function reminders(value) {
-  if (!Array.isArray(value)) return []
-  return [...new Set(value.map(v => v?.minutes).filter(n => Number.isInteger(n) && n >= 0 && n <= 40320))].sort((a,b) => a-b).slice(0,5)
-}
-async function calendar(read, now) {
-  const source = await read(url(calendarRoot, [
-    ['timeMin', now.toISOString()], ['timeMax', new Date(+now + 30 * 86400000).toISOString()],
-    ['singleEvents', true], ['orderBy','startTime'], ['showDeleted',false], ['timeZone','Europe/Oslo'],
-    ['maxResults',50], ['fields','nextPageToken,defaultReminders(minutes),items(id,summary,start,end,status,reminders(useDefault,overrides(minutes)))'],
-  ]))
-  const items = []
-  for (const event of list(source,'items',50)) {
-    if (event.status === 'cancelled') continue
-    const allDay = dateOnly(event.start?.date)
-    const start = allDay ? event.start.date : instant(event.start?.dateTime)
-    const end = allDay ? (dateOnly(event.end?.date) ? event.end.date : null) : instant(event.end?.dateTime)
-    if (!validId(event.id) || !start || !end) throw Error('Unexpected event')
-    const offsets = event.reminders?.useDefault === true ? reminders(source.defaultReminders) :
-      event.reminders?.useDefault === false ? reminders(event.reminders.overrides) : null
-    items.push({id:event.id, title:clean(event.summary) || 'Untitled event', start, end, allDay, reminderMinutes:offsets})
+export function decodeMailbox(data){
+  requireCondition(Array.isArray(data?.valueRanges)&&data.valueRanges.length===2)
+  const requestRows=validateRows(data.valueRanges[0].values,requestsHeader)
+  const resultRows=validateRows(data.valueRanges[1].values,resultsHeader)
+  const requests=new Map(),results=new Map()
+  for(const r of requestRows){
+    const [id,createdAt,type,prompt,nonce,scope,status,source,version]=r
+    const poc=validPoc(id)
+    requireCondition((poc||requestPattern.test(id))&&timestamp(createdAt)&&text(prompt,3000)&&statuses.has(status)&&version==='1'&&
+      (poc?type==='synthetic_planning'&&scope==='calculate_only'&&source==='chatgpt_poc'&&text(nonce,100):
+        type==='advisory'&&scope==='advice_only'&&source==='omar_studio'&&noncePattern.test(nonce)))
+    const previous=requests.get(id)
+    // Sheets is append-only. Identical retried rows can occur across server isolates.
+    // Retain the oldest timestamp; fail closed for conflicting payloads or statuses.
+    if(previous){
+      requireCondition(equal(previous.slice(2),r.slice(2)))
+      if(createdAt<previous[1])requests.set(id,r)
+    }else requests.set(id,r)
   }
-  return ok(items, !!source.nextPageToken)
-}
-async function mail(read) {
-  const source = await read(url(gmailRoot+'messages', [
-    ['labelIds','INBOX'], ['labelIds','UNREAD'], ['maxResults',15], ['fields','messages(id),nextPageToken'],
-  ]))
-  const items = await Promise.all(list(source,'messages',15).map(async message => {
-    if (!validId(message.id)) throw Error('Unexpected message')
-    const m = await read(url(gmailRoot+'messages/'+encodeURIComponent(message.id), [
-      ['format','metadata'], ['metadataHeaders','From'], ['metadataHeaders','Subject'],
-      ['fields','id,internalDate,payload(headers(name,value))'],
-    ]))
-    if (m.id !== message.id || !Array.isArray(m.payload?.headers)) throw Error('Unexpected metadata')
-    const header = name => clean(m.payload.headers.find(h => String(h?.name).toLowerCase() === name)?.value)
-    const millis = Number(m.internalDate)
-    const received = millis > 0 && Number.isFinite(millis) ? new Date(millis).toISOString() : null
-    return {id:m.id, subject:header('subject') || '(No subject)', sender:header('from') || 'Unknown sender', received}
-  }))
-  items.sort((a,b) => (b.received ?? '').localeCompare(a.received ?? ''))
-  return ok(items, !!source.nextPageToken)
-}
-async function tasks(read) {
-  const source = await read(url(taskRoot+'users/@me/lists', [['maxResults',10], ['fields','nextPageToken,items(id,title)']]))
-  let limited = !!source.nextPageToken
-  const groups = await Promise.all(list(source,'items',10).map(async l => {
-    if (!validId(l.id)) throw Error('Unexpected task list')
-    const result = await read(url(taskRoot+'lists/'+encodeURIComponent(l.id)+'/tasks', [
-      ['maxResults',30], ['showCompleted',false], ['showDeleted',false], ['showHidden',false],
-      ['fields','nextPageToken,items(id,title,due,status)'],
-    ]))
-    if (result.nextPageToken) limited = true
-    return list(result,'items',30).filter(t => t.status === 'needsAction').map(t => {
-      if (!validId(t.id)) throw Error('Unexpected task')
-      const due = typeof t.due === 'string' && dateOnly(t.due.slice(0,10)) ? t.due.slice(0,10) : null
-      return {id:l.id+':'+t.id, title:clean(t.title) || 'Untitled task', list:clean(l.title,120)||'Tasks', due}
-    })
-  }))
-  return ok(groups.flat().sort((a,b)=>(a.due??'9999').localeCompare(b.due??'9999')),limited)
-}
-
-export async function secretary(request, authorized, env, provider, readiness = false) {
-  if (readiness && !authorized && request.method === 'GET') {
-    const token = request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/)?.[1]
-    authorized = await verifyDashboardIdentity(token, provider, {}, secretaryReadinessAudience)
+  for(const r of resultRows){
+    const [id,nonce,processedAt,processor,status,answer,,,version]=r
+    const request=requests.get(id)
+    requireCondition(request&&nonce===request[4]&&timestamp(processedAt)&&processor==='Dot'&&terminal.has(status)&&text(answer,8000)&&version==='1')
+    if(results.has(id))requireCondition(equal(results.get(id),r))
+    else results.set(id,r)
   }
-  if (!authorized) return reply({error:'Unauthorized'},401)
-  if (request.method !== 'GET') return reply({error:'Method not allowed'},405)
-  const { SECRETARY_GOOGLE_CLIENT_ID:clientId, SECRETARY_GOOGLE_CLIENT_SECRET:clientSecret,
-    SECRETARY_GOOGLE_REFRESH_TOKEN:refreshToken, SECRETARY_GOOGLE_ACCOUNT:account } = env
-  if (![clientId,clientSecret,refreshToken,account].every(s => typeof s === 'string' && s.trim())) {
-    return reply({error:'Personal Google connection not configured.',code:'not_configured'},503)
+  const items=[...requests.values()].map(r=>{
+    const result=results.get(r[0])
+    const consistent=terminal.has(r[6])&&result?.[4]===r[6]
+    const status=terminal.has(r[6])&&!consistent?'REVIEW':result&&!consistent?'REVIEW':r[6]
+    return {requestId:r[0],createdAt:r[1],prompt:r[3],status,answer:consistent?result[5]:null,processedAt:consistent?result[2]:null,processor:consistent?result[3]:null}
+  }).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||a.requestId.localeCompare(b.requestId))
+  return {requests,results,requestRows:requestRows.length,resultRows:resultRows.length,items}
+}
+function snapshot(box){
+  const all=box.items.filter(i=>!validPoc(i.requestId))
+  const open=all.filter(i=>!terminal.has(i.status))
+  const finished=all.filter(i=>terminal.has(i.status))
+  const items=[...open,...finished.slice(0,historyLimit)].sort((a,b)=>b.createdAt.localeCompare(a.createdAt))
+  return {syncedAt:new Date().toISOString(),items,pendingCount:open.length,historyLimited:finished.length>historyLimit,
+    remaining:Math.max(0,maxRows-1-Math.max(box.requestRows,box.resultRows)),maxOpen}
+}
+async function connect(env,provider,signal){
+  requireCondition(typeof env.WM_TOKEN==='string'&&env.WM_TOKEN.length>0)
+  async function read(url,options={}){
+    const r=await provider(url,{...options,redirect:'error',signal})
+    if(!r.ok)throw issue(502,'Secretary mailbox could not be reached. Retry or check the private connection.')
+    return r.json()
   }
-  const controller = new AbortController()
-  const timer = setTimeout(()=>controller.abort(),20000)
-  try {
-    const oauth = await provider('https://oauth2.googleapis.com/token',{
-      method:'POST', body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,refresh_token:refreshToken,grant_type:'refresh_token'}),
-      redirect:'error',signal:controller.signal,
-    })
-    if (!oauth.ok) return reply({error:'Personal Google authorization unavailable.',code:'authorization'},502)
-    const grant = await oauth.json()
-    const scopes = typeof grant.scope === 'string' ? [...new Set(grant.scope.split(/\s+/).filter(Boolean))] : []
-    if (typeof grant.access_token !== 'string' || scopes.length !== googleScopes.length || !googleScopes.every(s=>scopes.includes(s))) {
-      return reply({error:'Secretary requires its separate read-only Google authorization.',code:'scopes'},403)
-    }
-    async function read(endpoint) {
-      const response = await provider(endpoint,{method:'GET',headers:{Authorization:'Bearer '+grant.access_token,Accept:'application/json'},redirect:'error',signal:controller.signal})
-      if (!response.ok) throw Error('Google read failed')
-      const data = await response.json()
-      if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid Google response')
-      return data
-    }
-    const profile = await read(url(gmailRoot+'profile',[['fields','emailAddress']]))
-    if (typeof profile.emailAddress !== 'string' || profile.emailAddress.trim().toLowerCase() !== account.trim().toLowerCase()) {
-      return reply({error:'Google account does not match the approved personal account.',code:'account'},403)
-    }
-    const now = new Date()
-    const [calendarSection,mailSection,tasksSection] = await Promise.all([
-      calendar(read,now).catch(unavailable), mail(read).catch(unavailable), tasks(read).catch(unavailable),
-    ])
-    if (readiness) {
-      const result = {calendar:calendarSection.status==='ok',mail:mailSection.status==='ok',tasks:tasksSection.status==='ok'}
-      return reply(result,Object.values(result).every(Boolean)?200:502)
-    }
-    return reply({syncedAt:now.toISOString(),calendar:calendarSection,mail:mailSection,tasks:tasksSection})
-  } catch {
-    return reply({error:'Personal Google data unavailable. Refresh to retry.',code:'unavailable'},502)
-  } finally {
-    clearTimeout(timer)
-    controller.abort()
+  const path='https://studio.ampcorex.com/api/w/ampcorex/variables/get_value/f/ampcorex/config/credentials/studio_'
+  const variable=name=>read(path+name,{headers:{Authorization:'Bearer '+env.WM_TOKEN}})
+  const fields=['client_id','client_secret','refresh_token']
+  const [configValue,...credentials]=await Promise.all([variable('secretary_bridge_config'),...fields.map(n=>variable('google_'+n))])
+  requireCondition(typeof configValue==='string'&&credentials.every(v=>typeof v==='string'&&v.length>0))
+  const config=JSON.parse(configValue)
+  requireCondition(typeof config.sheetId==='string'&&/^[\w-]{20,120}$/.test(config.sheetId)&&typeof config.owner==='string'&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.owner))
+  const grant=await read('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams([...fields.map((n,i)=>[n,credentials[i]]),['grant_type','refresh_token']])})
+  requireCondition(typeof grant.access_token==='string'&&grant.access_token.length>0)
+  const headers={Authorization:'Bearer '+grant.access_token,Accept:'application/json'}
+  const owner=config.owner.toLowerCase()
+  const fileURL='https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(config.sheetId)+'?fields=id,mimeType,shared,owners(emailAddress),capabilities(canEdit),permissions(type,role,emailAddress),trashed'
+  const [about,file]=await Promise.all([read('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',{headers}),read(fileURL,{headers})])
+  requireCondition(about.user?.emailAddress?.toLowerCase()===owner&&file.id===config.sheetId&&file.mimeType==='application/vnd.google-apps.spreadsheet'&&file.trashed===false&&file.shared===false&&file.capabilities?.canEdit===true&&
+    file.owners?.length===1&&file.owners[0].emailAddress?.toLowerCase()===owner&&file.permissions?.length===1&&file.permissions[0].type==='user'&&file.permissions[0].role==='owner'&&file.permissions[0].emailAddress?.toLowerCase()===owner)
+  const root='https://sheets.googleapis.com/v4/spreadsheets/'+encodeURIComponent(config.sheetId)
+  const valuesURL=new URL(root+'/values:batchGet')
+  valuesURL.searchParams.append('ranges','Requests!A1:I'+maxRows)
+  valuesURL.searchParams.append('ranges','Results!A1:I'+maxRows)
+  valuesURL.searchParams.set('valueRenderOption','UNFORMATTED_VALUE')
+  async function load(){
+    const value=await read(valuesURL,{headers})
+    requireCondition(value.spreadsheetId===config.sheetId&&value.valueRanges?.[0]?.range?.startsWith('Requests!')&&value.valueRanges?.[1]?.range?.startsWith('Results!'))
+    return decodeMailbox(value)
   }
+  async function append(row){
+    const url=new URL(root+'/values/'+encodeURIComponent('Requests!A1:I'+maxRows)+':append')
+    url.searchParams.set('valueInputOption','RAW')
+    url.searchParams.set('insertDataOption','OVERWRITE')
+    const r=await read(url,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({majorDimension:'ROWS',values:[row]})})
+    requireCondition(r.spreadsheetId===config.sheetId&&r.updates?.updatedRows===1)
+  }
+  return {load,append}
+}
+export async function secretary(request,authorized,env,provider,readiness=false,readBody){
+  if(readiness&&!authorized&&request.method==='GET'){
+    const token=request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/)?.[1]
+    authorized=await verifyDashboardIdentity(token,provider,{},secretaryReadinessAudience)
+  }
+  if(!authorized)return response({error:'Unauthorized'},401)
+  if(request.method!=='GET'&&(readiness||request.method!=='POST'))return response({error:'Method not allowed'},405)
+  let input
+  if(request.method==='POST'){
+    try{
+      if(request.headers.get('content-type')?.split(';')[0]!=='application/json')return response({error:'Expected JSON'},415)
+      input=JSON.parse((await readBody(request,8192)).toString('utf8'))
+      if(!input||Object.keys(input).length!==2||!requestPattern.test(input.requestId)||!text(input.prompt,3000)||input.prompt!==input.prompt.trim())return response({error:'Enter a valid request of up to 3,000 characters.'},400)
+    }catch(error){return response({error:'Invalid or oversized request.'},error?.status===413?413:400)}
+  }
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),22000)
+  try{
+    const bridge=await connect(env,provider,controller.signal)
+    let box=await bridge.load()
+    if(readiness){
+      const fixture=box.items.find(i=>validPoc(i.requestId))
+      const verified=fixture?.status==='COMPLETED'&&fixture.processor==='Dot'
+      return response({ownerPrivate:true,mailboxReadable:true,fixtureVerified:verified},verified?200:502)
+    }
+    if(request.method==='POST'){
+      const {requestId,prompt}=input
+      const previous=box.requests.get(requestId)
+      if(previous){
+        if(previous[3]!==prompt||previous[7]!=='omar_studio')return response({error:'Request identifier already used. Refresh before submitting.'},409)
+      }else{
+        const current=snapshot(box)
+        if(current.pendingCount>=maxOpen)return response({error:'Too many open requests. Complete or review the existing queue first.'},409)
+        if(current.remaining<=0)return response({error:'Secretary mailbox is full. Archive reviewed history before adding requests.'},409)
+        const nonce=createHash('sha256').update(requestId+'\n'+prompt).digest('hex').slice(0,32)
+        await bridge.append([requestId,new Date().toISOString(),'advisory',prompt,nonce,'advice_only','PENDING','omar_studio','1'])
+        box=await bridge.load()
+        requireCondition(box.requests.get(requestId)?.[3]===prompt&&box.requests.get(requestId)?.[4]===nonce)
+      }
+      return response({accepted:requestId,snapshot:snapshot(box)})
+    }
+    return response(snapshot(box))
+  }catch(error){
+    return response({error:error?.status===502?error.message:'Secretary mailbox could not be verified. Refresh before retrying.'},502)
+  }finally{clearTimeout(timer);controller.abort()}
 }

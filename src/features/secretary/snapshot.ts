@@ -1,48 +1,42 @@
-export type EventRow = { id:string; title:string; start:string; end:string; allDay:boolean; reminderMinutes:number[] | null }
-export type MailRow = { id:string; subject:string; sender:string; received:string | null }
-export type GoogleTaskRow = { id:string; title:string; list:string; due:string | null }
-export type Section<T> = { status:'ok'|'unavailable'; items:T[]; limited:boolean }
-export type SecretarySnapshot = { syncedAt:string; calendar:Section<EventRow>; mail:Section<MailRow>; tasks:Section<GoogleTaskRow> }
-function record(value:unknown):Record<string,unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid Secretary response.')
-  return value as Record<string,unknown>
+export type RequestStatus='PENDING'|'PROCESSING'|'COMPLETED'|'FAILED'|'NEEDS_APPROVAL'|'REVIEW'
+export type DotRequest={requestId:string;createdAt:string;prompt:string;status:RequestStatus;answer:string|null;processedAt:string|null;processor:'Dot'|null}
+export type SecretarySnapshot={syncedAt:string;items:DotRequest[];pendingCount:number;historyLimited:boolean;remaining:number;maxOpen:number}
+const statuses=new Set<RequestStatus>(['PENDING','PROCESSING','COMPLETED','FAILED','NEEDS_APPROVAL','REVIEW'])
+const terminal=new Set<RequestStatus>(['COMPLETED','FAILED','NEEDS_APPROVAL'])
+function record(v:unknown):Record<string,unknown>{
+  if(!v||typeof v!=='object'||Array.isArray(v))throw Error('Invalid Secretary response.')
+  return v as Record<string,unknown>
 }
-function text(value:unknown, max=240):string {
-  if (typeof value !== 'string' || !value.length || value.length > max) throw Error('Invalid Secretary text.')
-  return value
+function text(v:unknown,max:number):string{
+  if(typeof v!=='string'||!v.trim()||v.length>max)throw Error('Invalid Secretary text.')
+  return v
 }
-function date(value:unknown, only=false):string {
-  const s=text(value,40)
-  if ((only ? !/^\d{4}-\d{2}-\d{2}$/.test(s) : !/^\d{4}-\d{2}-\d{2}T/.test(s)) || !Number.isFinite(Date.parse(s))) throw Error('Invalid Secretary date.')
+function date(v:unknown):string{
+  const s=text(v,40)
+  if(!/^\d{4}-\d{2}-\d{2}T/.test(s)||!Number.isFinite(Date.parse(s)))throw Error('Invalid Secretary date.')
   return s
 }
-function section<T>(value:unknown,max:number,decode:(row:unknown)=>T):Section<T> {
-  const s=record(value)
-  if ((s.status !== 'ok' && s.status !== 'unavailable') || typeof s.limited !== 'boolean' || !Array.isArray(s.items) || s.items.length>max || (s.status==='unavailable' && s.items.length)) throw Error('Invalid Secretary section.')
-  return {status:s.status,limited:s.limited,items:s.items.map(decode)}
+function integer(v:unknown,max:number):number{
+  if(typeof v!=='number'||!Number.isInteger(v)||v<0||v>max)throw Error('Invalid Secretary count.')
+  return v
 }
-export function decodeSecretarySnapshot(value:unknown):SecretarySnapshot {
+export function decodeSecretarySnapshot(value:unknown):SecretarySnapshot{
   const v=record(value)
-  return {syncedAt:date(v.syncedAt),calendar:section(v.calendar,50,row=>{
-    const e=record(row)
-    if(typeof e.allDay!=='boolean')throw Error('Invalid event.')
-    const r=e.reminderMinutes
-    if(r!==null && (!Array.isArray(r)||r.length>5||!r.every(n=>Number.isInteger(n)&&n>=0&&n<=40320)))throw Error('Invalid event reminders.')
-    return {id:text(e.id,512),title:text(e.title),start:date(e.start,e.allDay),end:date(e.end,e.allDay),allDay:e.allDay,reminderMinutes:r as number[]|null}
-  }),mail:section(v.mail,15,row=>{
-    const m=record(row)
-    return {id:text(m.id,512),subject:text(m.subject),sender:text(m.sender),received:m.received===null?null:date(m.received)}
-  }),tasks:section(v.tasks,300,row=>{
-    const t=record(row)
-    return {id:text(t.id,1025),title:text(t.title),list:text(t.list,120),due:t.due===null?null:date(t.due,true)}
-  })}
+  if(!Array.isArray(v.items)||v.items.length>999||typeof v.historyLimited!=='boolean')throw Error('Invalid Secretary snapshot.')
+  const ids=new Set<string>()
+  const items=v.items.map(row=>{
+    const r=record(row),requestId=text(r.requestId,84),status=r.status as RequestStatus
+    if(!/^DOT-[a-z0-9-]{10,80}$/.test(requestId)||ids.has(requestId)||!statuses.has(status))throw Error('Invalid Secretary request.')
+    ids.add(requestId)
+    const done=terminal.has(status)
+    if(done?r.processor!=='Dot'||r.answer===null||r.processedAt===null:r.processor!==null||r.answer!==null||r.processedAt!==null)throw Error('Invalid Secretary result.')
+    return {requestId,createdAt:date(r.createdAt),prompt:text(r.prompt,3000),status,answer:done?text(r.answer,8000):null,processedAt:done?date(r.processedAt):null,processor:done?'Dot' as const:null}
+  })
+  const pendingCount=integer(v.pendingCount,999),maxOpen=integer(v.maxOpen,999)
+  if(!maxOpen||pendingCount!==items.filter(i=>!terminal.has(i.status)).length)throw Error('Invalid pending count.')
+  return {syncedAt:date(v.syncedAt),items,pendingCount,historyLimited:v.historyLimited,remaining:integer(v.remaining,999),maxOpen}
 }
-export const previewSecretary: SecretarySnapshot={
-  syncedAt:'2026-01-01T09:00:00Z',
-  calendar:{status:'ok',limited:false,items:[
-    {id:'sample-1',title:'Example appointment',start:'2026-01-02T09:00:00Z',end:'2026-01-02T09:30:00Z',allDay:false,reminderMinutes:[30]},
-    {id:'sample-2',title:'Example family activity',start:'2026-01-03',end:'2026-01-04',allDay:true,reminderMinutes:[]},
-  ]},
-  mail:{status:'ok',limited:false,items:[{id:'sample-mail',subject:'Example unread message',sender:'Example sender',received:'2026-01-01T08:00:00Z'}]},
-  tasks:{status:'ok',limited:false,items:[{id:'sample-task',title:'Example follow-up',list:'Example list',due:'2026-01-03'}]},
-}
+export const previewSecretary:SecretarySnapshot={syncedAt:'2026-01-01T09:00:00Z',pendingCount:1,historyLimited:false,remaining:997,maxOpen:20,items:[
+  {requestId:'DOT-sample-pending',createdAt:'2026-01-01T09:00:00Z',prompt:'Help me plan my week.',status:'PENDING',answer:null,processedAt:null,processor:null},
+  {requestId:'DOT-sample-completed',createdAt:'2026-01-01T08:00:00Z',prompt:'How should I prepare for an example appointment?',status:'COMPLETED',answer:'Reserve 20 minutes to prepare and allow 30 minutes for travel. This is fictional preview data.',processedAt:'2026-01-01T08:02:00Z',processor:'Dot'},
+]}

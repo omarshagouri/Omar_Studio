@@ -19,7 +19,7 @@ const origin = 'https://ampcorex-omar-api.pages.dev'
 const health = await get(origin + '/health')
 const h = await health.json()
 if (!health.ok || !h.ok || h.meetingFallback !== 'cloudflare' || !h.meetingEmail) throw Error('Existing backend health regression')
-for (const path of ['/v1/meeting-email-recipient', '/v1/ampcorex/pipelines', '/v1/ampcorex/agents', '/v1/secretary/readiness', '/v1/secretary/snapshot']) {
+for (const path of ['/v1/meeting-email-recipient', '/v1/ampcorex/pipelines', '/v1/ampcorex/agents', '/v1/secretary/readiness', '/v1/secretary/bridge']) {
   const response = await get(origin + path)
   if (response.status !== 401) throw Error('Private route exposed: ' + path)
 }
@@ -40,5 +40,9 @@ for (const group of snapshot.formats) {
 console.log('Authenticated private agent monitoring verified; no job executed.')
 
 const secretaryStatus = await privateRead(secretaryReadinessAudience)
-if (secretaryStatus.calendar !== true || secretaryStatus.mail !== true || secretaryStatus.tasks !== true || Object.keys(secretaryStatus).length !== 3) throw Error('Secretary source readiness failed')
-console.log('Secretary personal Calendar, Gmail metadata and Tasks reads verified; no personal content logged.')
+if (secretaryStatus.ownerPrivate !== true || secretaryStatus.mailboxReadable !== true || secretaryStatus.fixtureVerified !== true || Object.keys(secretaryStatus).length !== 3) throw Error('Secretary bridge readiness failed')
+const denied = await get(origin + '/v1/secretary/bridge', await identity(secretaryReadinessAudience))
+if (denied.status !== 401) throw Error('Secretary content exposed to workflow identity')
+const deniedWrite = await fetch(origin + '/v1/secretary/bridge', {method:'POST',headers:{Authorization:'Bearer '+await identity(secretaryReadinessAudience),'Content-Type':'application/json'},body:'{}',redirect:'error',signal:AbortSignal.timeout(10000)})
+if (deniedWrite.status !== 401) throw Error('Secretary writes exposed to workflow identity')
+console.log('Secretary owner-private mailbox and existing Dot result verified; no personal content logged or production rows changed.')
