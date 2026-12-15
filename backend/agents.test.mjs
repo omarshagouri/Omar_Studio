@@ -62,7 +62,7 @@ test('tagged release identity only authorizes its exact read-only audience', asy
   const { agentsAudience, audience } = await import('./dashboard-identity.mjs')
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const key = { ...publicKey.export({ format: 'jwk' }), kid: 'test-release', use: 'sig' }
-  const ref = 'refs/tags/backend-agents-v0.3.15'
+  const ref = 'refs/tags/backend-agents-v0.3.16'
   const repo = 'omarshagouri/Omar_Studio'
   const now = Math.floor(Date.now() / 1000)
   const claims = { iss: 'https://token.actions.githubusercontent.com', aud: agentsAudience, repository: repo,

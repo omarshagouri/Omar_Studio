@@ -1,323 +1,107 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
+import {useMemo,useState,type ReactNode} from 'react'
+import {Image,Linking,Pressable,RefreshControl,ScrollView,StyleSheet,Text,TextInput,View,useWindowDimensions} from 'react-native'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useStudioTheme } from '../../ui/theme'
-import { analyzePipeline, consolidatePipelines, filterPipeline, pipelineStages, pipelineTabs, summarizePipeline, type PipelineFilter, type PipelineFormat, type PipelineRecord, type PipelineTabName } from './pipeline'
-import { usePipelineDashboard } from './usePipelineDashboard'
-import { LocalPlanner } from './LocalPlanner'
-import { agentScriptUrl, filterAgents, operatorDashboardUrl, type AgentGroup, type AgentRecord } from './agents'
-import { useAgentDashboard } from './useAgentDashboard'
+import {LocalPlanner} from './LocalPlanner'
+import {useOperatorDashboard} from './useOperatorDashboard'
+import {costSummary,dashboard,formatOf,label,matchesFormat,money,nativeRun,nativeScript,stages,validId,when,windmill,type Agent,type FormatFilter,type Health,type Run,type Schedule,type Video} from './operator'
+import {operatorLogo} from './operatorLogo'
 
-const brand = { navy: '#0A1628', teal: '#00D4AA', white: '#FFFFFF', slate: '#8CA0B8', orange: '#FF7A3C' }
-const palette = {
-  dark: { bg: brand.navy, panel: '#142440', inset: '#101F36', border: '#30435E', text: '#FFFFFF', muted: '#B5C6DA', accent: brand.teal, accentBg: '#113D40', amber: '#FFC08B', amberBg: '#42302B', red: '#FF9B9B', redBg: '#402334', blue: '#9EC9FF', blueBg: '#203C5D', track: '#30435E' },
-  light: { bg: '#F1F5F9', panel: '#FFFFFF', inset: '#F1F5F9', border: '#CFD9E5', text: '#142440', muted: '#475B72', accent: '#006C58', accentBg: '#D9F5ED', amber: '#915018', amberBg: '#FFF0D9', red: '#A52E42', redBg: '#FCE8EB', blue: '#245B96', blueBg: '#E5EFFD', track: '#DFE7F0' },
+const C={bg:'#0A1628',panel:'#142440',border:'#24375A',text:'#FFFFFF',muted:'#A9BDD2',teal:'#00D4AA',warn:'#FFC08B',red:'#FF9B9B',inset:'#101F36'}
+const tabs=['Overview','Agents','Runs','Schedules','Costs','Configuration'] as const
+type Tab=typeof tabs[number]
+const formats=['All','Short-form','Long-form'] as const
+type FormatChoice=typeof formats[number]
+const formatMap:Record<FormatChoice,FormatFilter>={All:'All','Short-form':'SF','Long-form':'LF'}
+const PAGE=20
+function Heading({children}:{children:ReactNode}){return <Text accessibilityRole="header" style={s.heading}>{children}</Text>}
+function Copy({children,muted=false}:{children:ReactNode;muted?:boolean}){return <Text style={[s.copy,muted&&s.muted]}>{children}</Text>}
+function Panel({children}:{children:ReactNode}){return <View style={s.panel}>{children}</View>}
+function Pill({value}:{value:string}){
+ const tone=/fail|not good|critical|unavailable/i.test(value)?C.red:/success|published|done|enabled|available|responding/i.test(value)?C.teal:/queued|wait|not used|unknown|not verified|disabled/i.test(value)?C.warn:C.muted
+ return <Text style={[s.pill,{color:tone,borderColor:tone}]}>{value||'Unknown'}</Text>
 }
-type Colors = typeof palette.dark
-const sections = ['Overview', 'Videos', 'Agents'] as const
-type Section = typeof sections[number]
-const formats = ['All', 'Short-form', 'Long-form'] as const
-type FormatChoice = typeof formats[number]
-const formatMap: Record<FormatChoice, PipelineFormat | 'all'> = { All: 'all', 'Short-form': 'SF', 'Long-form': 'LF' }
-const filters = ['All', 'Active', 'Waiting', 'Completed', 'Published', 'Needs review'] as const
-type FilterChoice = typeof filters[number]
-const filterMap: Record<FilterChoice, PipelineFilter> = { All: 'all', Active: 'active', Waiting: 'waiting', Completed: 'completed', Published: 'published', 'Needs review': 'review' }
-type StageChoice = PipelineTabName | 'all'
-
-function stateColor(state: PipelineRecord['state'], c: Colors) {
-  if (state === 'review') return { fg: c.red, bg: c.redBg }
-  if (state === 'waiting') return { fg: c.amber, bg: c.amberBg }
-  if (state === 'completed' || state === 'published') return { fg: c.accent, bg: c.accentBg }
-  return { fg: c.blue, bg: c.blueBg }
+function Action({title,onPress,disabled=false}:{title:string;onPress:()=>void;disabled?:boolean}){return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={({pressed})=>[s.action,{opacity:disabled?.45:pressed?.7:1}]}><Text style={s.actionText}>{title}</Text></Pressable>}
+function Options<T extends string>({items,value,onChange,name}:{items:readonly T[];value:T;onChange:(v:T)=>void;name:string}){return <View accessibilityRole="radiogroup" accessibilityLabel={name} style={s.wrap}>{items.map(x=><Pressable key={x} accessibilityRole="radio" accessibilityState={{checked:x===value}} onPress={()=>onChange(x)} style={[s.option,x===value&&s.selected]}><Text style={[s.optionText,x===value&&s.accent]}>{x}</Text></Pressable>)}</View>}
+function Metric({name,value}:{name:string;value:string}){return <View style={s.metric}><Text style={s.muted}>{name}</Text><Text style={s.metricValue}>{value}</Text></View>}
+function Search({value,onChange,placeholder}:{value:string;onChange:(v:string)=>void;placeholder:string}){return <TextInput accessibilityLabel={placeholder} value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={C.muted} autoCorrect={false} autoCapitalize="none" style={s.input}/>}
+function Expand({title,subtitle,badge,children}:{title:string;subtitle:string;badge:string;children:ReactNode}){const [expanded,setExpanded]=useState(false);return <View style={s.item}><Pressable accessibilityRole="button" accessibilityState={{expanded}} onPress={()=>setExpanded(v=>!v)} style={s.itemButton}><View style={s.flex}><Text style={s.itemTitle}>{title}</Text><Text style={s.muted}>{subtitle}</Text></View><Pill value={badge}/><Ionicons name={expanded?'chevron-up':'chevron-down'} size={16} color={C.muted} accessible={false}/></Pressable>{expanded&&<View style={s.detail}>{children}</View>}</View>}
+function VideoRow({v,open,preview}:{v:Video;open:(url:string)=>void;preview:boolean}){return <Expand title={v.id+' · '+(v.title||'Untitled')} subtitle={v.stage+' · '+money(v.cost,6)} badge={v.status}>
+ <Copy muted>{v.date||'Date not recorded'}{v.next?' · Next: '+v.next:''}</Copy>
+ {v.history.map((h,i)=><View key={h.stage+':'+i} style={s.line}><Copy>{h.stage}</Copy><Text style={s.muted}>{h.status||'Unknown'}</Text></View>)}
+ {!preview&&<View style={s.wrap}>{validId(v.folder)&&<Action title="Folder ↗" onPress={()=>open('https://drive.google.com/drive/folders/'+v.folder)}/ >}{validId(v.visual)&&<Action title="Workbook ↗" onPress={()=>open('https://docs.google.com/spreadsheets/d/'+v.visual+'/edit')}/ >}{v.stage==='Covered'&&validId(v.file)&&<Action title="Final file ↗" onPress={()=>open('https://drive.google.com/file/d/'+v.file+'/view')}/ >}</View>}
+ </Expand>}
+function AgentRow({a,run,open,preview}:{a:Agent;run:Run|undefined;open:(url:string)=>void;preview:boolean}){return <Expand title={formatOf(a.path)+' · '+(a.summary||label(a.path))} subtitle={(a.version??'Version not declared')+' · '+(a.model||'Model unresolved')} badge={a.notUsed?'Not used':run?.status??'No recent result'}>
+ <Copy>Deployed hash: {a.hash||'Unavailable'}</Copy><Copy>Provider: {a.provider||'Unavailable'}</Copy><Copy muted>Language: {a.language||'Unknown'} · {run?when(run.created):'No observed run'}</Copy>
+ {!preview&&<View style={s.wrap}>{a.criteria.filter(validId).map((id,i)=><Action key={id} title={'Criteria '+(i+1)+' ↗'} onPress={()=>open('https://docs.google.com/document/d/'+id+'/edit')}/>)}{a.sharedCriteria&&<Action title="Shared criteria ↗" onPress={()=>open(windmill+'/resources?workspace=ampcorex#/resource/f/ampcorex/config/criteria')}/> }<Action title="Inspect in Windmill ↗" onPress={()=>open(nativeScript(a.path))}/>{run&&validId(run.id)&&<Action title="Latest job ↗" onPress={()=>open(nativeRun(run.id))}/>}</View>}
+ </Expand>}
+function RunRow({r,open,preview}:{r:Run;open:(url:string)=>void;preview:boolean}){return <Expand title={formatOf(r.path)+' · '+label(r.path)} subtitle={when(r.created)+' · '+(r.duration===null?'—':(r.duration/1000).toFixed(1)+' s')} badge={r.status}>
+ <Copy muted>Started: {when(r.started)}</Copy><Copy muted>Scheduled: {when(r.scheduled)}</Copy>
+ {!preview&&validId(r.id)&&<Action title="Native job / logs ↗" onPress={()=>open(nativeRun(r.id))}/>}
+ </Expand>}
+function ScheduleRow({v}:{v:Schedule}){return <Expand title={formatOf(v.script)+' · '+label(v.script)} subtitle={v.cron+' · '+v.timezone} badge={v.enabled?'Enabled':'Disabled'}><Copy muted>{v.path}</Copy><Copy>Read-only · manage production schedules in Windmill.</Copy></Expand>}
+function HealthPanel({h,error,loading}:{h:Health|null;error:string;loading:boolean}){
+ const pct=(n:number|null)=>n===null?'Unavailable':n.toFixed(1)+'%'
+ return <Panel><Heading>System health</Heading>{error?<Copy>{error} Previous sample may be stale.</Copy>:null}
+ {h?<><Copy muted>{when(h.asOf)} · {h.scope}</Copy><View style={s.grid}><Metric name="CPU" value={pct(h.cpu)}/><Metric name="RAM" value={pct(h.ram?.percent??null)}/><Metric name="Disk" value={pct(h.disk?.percent??null)}/><Metric name="Uptime" value={h.uptime===null?'Unavailable':Math.floor(h.uptime/86400)+'d '+Math.floor(h.uptime%86400/3600)+'h'}/></View>
+ <View style={s.line}><Copy>Windmill worker</Copy><Pill value={h.responding?'Responding':'Unavailable'}/></View><View style={s.line}><Copy>Current backup</Copy><Pill value={h.backupVerified?'Verified':'Not verified'}/></View>
+ {h.services.map(x=><View key={x.name} style={s.line}><Copy>{x.name}</Copy><Pill value={x.ok?'Available':'Unavailable'}/></View>)}
+ {h.warnings.map((x,i)=><Text key={i} style={{color:x.level==='critical'?C.red:C.warn,fontSize:13}}>{x.message}</Text>)}</>:<Copy muted>{loading?'Reading health…':'No health sample available.'}</Copy>}
+ </Panel>
 }
-function Panel({ c, children }: { c: Colors; children: ReactNode }) {
-  return <View style={[styles.panel, { backgroundColor: c.panel, borderColor: c.border }]}>{children}</View>
+export function AmpCoreXScreen(){
+ const [tab,setTab]=useState<Tab>('Overview'),[format,setFormat]=useState<FormatChoice>('All'),[planner,setPlanner]=useState(false)
+ const [query,setQuery]=useState(''),[stage,setStage]=useState<string>('All'),[failedOnly,setFailedOnly]=useState(false),[limit,setLimit]=useState(PAGE),[linkError,setLinkError]=useState(false)
+ const {width,fontScale}=useWindowDimensions()
+ const live=useOperatorDashboard(!planner,tab==='Overview'||tab==='Configuration')
+ const snapshot=live.snapshot,fmt=formatMap[format]
+ const videos=useMemo(()=>(snapshot?.pipelines??[]).flatMap(p=>p?.videos??[]).filter(v=>fmt==='All'||v.format===fmt).sort((a,b)=>b.id.localeCompare(a.id,'en',{numeric:true})),[snapshot,fmt])
+ const visible=videos.filter(v=>(stage==='All'||v.stage===stage)&&(v.id+' '+v.title).toLowerCase().includes(query.toLowerCase()))
+ const agents=(snapshot?.agents??[]).filter(a=>matchesFormat(fmt,a.path)).sort((a,b)=>a.path.localeCompare(b.path,'en',{numeric:true}))
+ const runs=(snapshot?.runs??[]).filter(r=>matchesFormat(fmt,r.path)).sort((a,b)=>(b.created??'').localeCompare(a.created??''))
+ const failed=runs.filter(r=>r.status==='Failed')
+ const costs=costSummary(videos)
+ const selectedPipelines=(snapshot?.pipelines??[]).filter((_,i)=>fmt==='All'||fmt===(i===0?'SF':'LF'))
+ const partial=!snapshot||selectedPipelines.some(p=>!p)
+ const errors=snapshot?.errors??[]
+ const open=(url:string)=>{if(live.preview)return;setLinkError(false);void Linking.openURL(url).catch(()=>setLinkError(true))}
+ const select=(t:Tab)=>{setTab(t);setQuery('');setLimit(PAGE);setFailedOnly(false)}
+ if(planner)return <LocalPlanner onBack={()=>setPlanner(false)}/>
+ return <ScrollView style={{backgroundColor:C.bg}} contentContainerStyle={s.screen} contentInsetAdjustmentBehavior="automatic" refreshControl={<RefreshControl refreshing={live.loading} onRefresh={live.refresh} tintColor={C.teal}/>}>
+ <View style={s.header}><View style={s.flex}><Image source={{uri:operatorLogo}} resizeMode="contain" accessibilityLabel="AmpCoreX" style={s.logo}/><Text accessibilityRole="header" style={s.title}>Control Center</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Refresh live data" disabled={live.preview||!live.connected||live.loading} onPress={live.refresh} style={s.action}><Ionicons name="refresh" size={22} color={C.teal}/></Pressable></View>
+ <View style={s.line}><Text style={s.muted}>{live.preview?'Sample data · Offline preview':live.loading?'Refreshing…':live.error?'Refresh failed':snapshot?'Connected · Read-only':'Not synchronized'}</Text><Text style={s.muted}>{snapshot&&!live.preview?when(snapshot.asOf):''}</Text></View>
+ {!live.preview&&!live.connected&&<Copy muted>Uses your saved private iPhone connection in Settings.</Copy>}
+ {!!live.error&&<Text style={s.warning}>{live.error}</Text>}{linkError&&<Text style={s.warning}>Could not open source link.</Text>}
+ {!!errors.length&&<Panel><Text style={s.warning}>Partial access · {errors.join(' · ')}. Missing data is not zero.</Text></Panel>}
+ <View style={s.nav}>{tabs.map(t=><Pressable key={t} accessibilityRole="tab" accessibilityState={{selected:t===tab}} onPress={()=>select(t)} style={[s.navTab,{width:width/fontScale<330?'48%':'32%'},t===tab&&s.selected]}><Text style={[s.optionText,t===tab&&s.accent]}>{t}</Text></Pressable>)}</View>
+ <Options items={formats} value={format} name="Production format" onChange={v=>{setFormat(v);setLimit(PAGE)}}/>
+ {tab==='Overview'&&<>
+ <View style={s.grid}><Metric name="Videos" value={partial?'—':String(videos.length)}/><Metric name="Published" value={partial?'—':String(videos.filter(v=>v.status==='Published').length)}/><Metric name="Failed runs (recent)" value={!snapshot||errors.includes('runs')?'—':String(failed.length)}/><Metric name="Waiting" value={partial?'—':String(videos.filter(v=>v.status==='Wait').length)}/></View>
+ <Heading>Video status</Heading><Search value={query} onChange={v=>{setQuery(v);setLimit(PAGE)}} placeholder="Find video ID or title"/><Options items={['All',...stages]} value={stage} name="Production stage" onChange={v=>{setStage(v);setLimit(PAGE)}}/><Copy muted>{partial?'Source incomplete · ':''}{visible.length} returned videos</Copy>
+ {visible.slice(0,limit).map(v=><VideoRow key={v.format+v.id} v={v} open={open} preview={live.preview}/>)}{visible.length>limit&&<Action title="Show more videos" onPress={()=>setLimit(n=>n+PAGE)}/>}
+ <Heading>Recent failed runs</Heading>{failed.slice(0,8).map(r=><RunRow key={r.id} r={r} open={open} preview={live.preview}/>)}{!failed.length&&<Copy muted>{!snapshot||errors.includes('runs')?'Run history unavailable.':'No failures in returned recent jobs.'}</Copy>}
+ <HealthPanel h={live.health} error={live.healthError} loading={live.loading}/>
+ </>}
+ {tab==='Agents'&&<><Heading>Agent inventory</Heading><Search value={query} onChange={setQuery} placeholder="Find agent or version"/><Copy muted>{agents.length} returned agents · deployed source metadata</Copy>
+ {agents.filter(a=>(a.path+' '+a.summary+' '+a.version+' '+a.model).toLowerCase().includes(query.toLowerCase())).map(a=><AgentRow key={a.path} a={a} run={runs.find(r=>r.path===a.path&&r.status!=='Queued')} open={open} preview={live.preview}/>)}{!snapshot&&<Copy muted>Agent inventory unavailable.</Copy>}</>}
+ {tab==='Runs'&&<><Heading>Recent production jobs</Heading><Options items={['All','Failed only'] as const} name="Run filter" value={failedOnly?'Failed only':'All'} onChange={v=>{setFailedOnly(v==='Failed only');setLimit(PAGE)}}/>{(failedOnly?failed:runs).slice(0,limit).map(r=><RunRow key={r.id} r={r} open={open} preview={live.preview}/>)}{(failedOnly?failed:runs).length>limit&&<Action title="Show more runs" onPress={()=>setLimit(n=>n+PAGE)}/>}<Copy muted>{!snapshot||errors.includes('runs')?'Run history unavailable.':'Recent returned jobs only; not a complete historical ledger.'}</Copy></>}
+ {tab==='Schedules'&&<><Heading>Native schedules</Heading>{(snapshot?.schedules??[]).filter(v=>matchesFormat(fmt,v.script)).map(v=><ScheduleRow key={v.path} v={v}/>)}<Copy muted>{!snapshot||errors.includes('schedules')?'Schedule inventory unavailable.':'Read-only schedule inventory · native management to follow.'}</Copy>{!live.preview&&<Action title="Manage in Windmill ↗" onPress={()=>open(dashboard)}/>}</>}
+ {tab==='Costs'&&<><Heading>Production costs</Heading><View style={s.grid}><Metric name="Recorded total" value={partial?'Unavailable':money(costs.total)}/><Metric name="Average per costed video" value={partial?'Unavailable':money(costs.average)}/><Metric name="Cost coverage" value={partial?'Incomplete':costs.known+' / '+costs.count}/><Metric name="Unknown costs" value={partial?'—':String(costs.unknown)}/></View><Copy muted>Latest recorded cumulative costs · USD · unaudited. Unknown is not zero.</Copy>{videos.slice(0,limit).map(v=><View key={v.format+v.id} style={s.itemButton}><View style={s.flex}><Text style={s.itemTitle}>{v.id}</Text><Text style={s.muted}>{v.title} · {v.stage}</Text></View><Text style={s.accent}>{money(v.cost,6)}</Text></View>)}{videos.length>limit&&<Action title="Show more costs" onPress={()=>setLimit(n=>n+PAGE)}/>}</>}
+ {tab==='Configuration'&&<><Panel><Heading>Configuration</Heading><Copy>Workspace: ampcorex</Copy><Copy muted>{snapshot?.pipelines.filter(Boolean).length??0} / 2 pipelines available · Europe/Oslo</Copy>{!live.preview&&<><Action title="Operator dashboard ↗" onPress={()=>open(dashboard)}/><Action title="Native Windmill ↗" onPress={()=>open(windmill+'/')}/>{snapshot?.pipelines.filter(p=>p!==null).map(p=>p&&validId(p.id)?<Action key={p.format} title={p.format+' pipeline ↗'} onPress={()=>open('https://docs.google.com/spreadsheets/d/'+p.id+'/edit')}/>:null)}<Action title="Migration amendment ↗" onPress={()=>open('https://docs.google.com/document/d/17LJL5uEaDtpmxCNkbgXJ-uQDkFFQcw_5XjS17APJGpE/edit')}/><Action title="Progress / recovery evidence ↗" onPress={()=>open('https://docs.google.com/document/d/1wdpUhGVDwI7UKfkl3RG5g-m4x9YwYBNTeoTgVdbBbJc/edit')}/></>}<Action title="Local planning records" onPress={()=>setPlanner(true)}/></Panel><HealthPanel h={live.health} error={live.healthError} loading={live.loading}/></>}
+ {snapshot?.pipelines.flatMap(p=>p?.warnings??[]).length? <Panel><Heading>Source warnings</Heading>{snapshot.pipelines.flatMap(p=>p?.warnings??[]).map((w,i)=><Text key={i} style={s.warning}>{w}</Text>)}</Panel>:null}
+ <Text style={[s.muted,{textAlign:'center'}]}>AmpCoreX · Read-only control center · Europe/Oslo</Text>
+ </ScrollView>
 }
-function Copy({ c, children, muted = false, bold = false }: { c: Colors; children: ReactNode; muted?: boolean; bold?: boolean }) {
-  return <Text style={[styles.copy, { color: muted ? c.muted : c.text }, bold && styles.bold]}>{children}</Text>
-}
-function Heading({ c, children }: { c: Colors; children: ReactNode }) {
-  return <Text accessibilityRole="header" style={[styles.heading, { color: c.text }]}>{children}</Text>
-}
-function Segment<T extends string>({ c, label, items, value, onChange }: { c: Colors; label: string; items: readonly T[]; value: T; onChange: (value: T) => void }) {
-  return <View accessibilityRole="radiogroup" accessibilityLabel={label} style={styles.wrap}>
-    {items.map(item => <Pressable key={item} accessibilityRole="radio" accessibilityLabel={label + ': ' + item} accessibilityState={{ checked: value === item }}
-      onPress={() => onChange(item)} style={({ pressed }) => [styles.chip, { backgroundColor: value === item ? c.accentBg : c.panel, borderColor: value === item ? c.accent : c.border, opacity: pressed ? 0.75 : 1 }]}>
-      <Text style={[styles.chipText, { color: value === item ? c.accent : c.text }]}>{item}</Text>
-    </Pressable>)}
-  </View>
-}
-function LinkButton({ c, title, onPress }: { c: Colors; title: string; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.link, { opacity: pressed ? 0.65 : 1 }]}>
-    <Text style={[styles.linkText, { color: c.accent }]}>{title}</Text>
-    <Ionicons accessible={false} name="chevron-forward" size={15} color={c.accent} />
-  </Pressable>
-}
-function VideoCard({ c, record }: { c: Colors; record: PipelineRecord }) {
-  const [expanded, setExpanded] = useState(false)
-  const tone = stateColor(record.state, c)
-  return <View style={[styles.video, { backgroundColor: c.panel, borderColor: c.border }]}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={record.id + ', ' + record.title + ', ' + record.status + ', ' + (expanded ? 'Collapse details' : 'Expand details')}
-      onPress={() => setExpanded(value => !value)} style={({ pressed }) => [styles.videoButton, { opacity: pressed ? 0.8 : 1 }]}>
-      <View style={styles.row}>
-        <Text style={[styles.format, { color: c.accent, backgroundColor: c.accentBg }]}>{record.format}</Text>
-        <Text style={[styles.caption, styles.flex, { color: c.muted }]}>{record.id}</Text>
-        <View style={[styles.pill, { backgroundColor: tone.bg }]}><Text style={[styles.pillText, { color: tone.fg }]}>{record.status}</Text></View>
-        <Ionicons accessible={false} name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={c.muted} />
-      </View>
-      <Text style={[styles.videoTitle, { color: c.text }]}>{record.title}</Text>
-      <View style={styles.rowWrap}>
-        <Text style={[styles.caption, styles.flex, { color: c.muted }]}>{pipelineStages[record.stageIndex]} · {record.observedTabs.length}/8</Text>
-
-      </View>
-      <View accessibilityLabel={'Production progress: ' + record.observedTabs.length + ' of 8 recorded stages'} style={styles.progress}>
-        {pipelineTabs.map((tab, index) => <View key={tab} style={[styles.progressSegment, { backgroundColor: record.observedTabs.includes(tab) ? (index === record.stageIndex ? tone.fg : c.accent) : c.track }]} />)}
-      </View>
-      <Text style={[styles.caption, { color: record.state === 'review' ? c.red : c.muted }]}>Next: {record.nextAction}</Text>
-    </Pressable>
-    {expanded && <View style={[styles.detail, { borderColor: c.border }]}>
-      <Copy c={c}>Date: {record.date ?? 'Unavailable'} · Score: {record.score ?? 'Unavailable'}</Copy>
-      <Copy c={c} muted>Recorded status: {record.rawStatus || 'Unavailable'}</Copy>
-      {pipelineTabs.map((tab, index) => <View key={tab} style={styles.row}>
-        <Ionicons accessible={false} name={record.observedTabs.includes(tab) ? 'checkmark-circle' : 'ellipse-outline'} color={record.observedTabs.includes(tab) ? c.accent : c.muted} size={17} />
-        <Text style={[styles.copy, styles.flex, { color: c.text }]}>{pipelineStages[index]}</Text>
-        <Text style={[styles.caption, { color: c.muted }]}>{record.observedTabs.includes(tab) ? 'Recorded' : 'Not recorded'}</Text>
-      </View>)}
-      {record.issues.map(issue => <Text key={issue} style={[styles.copy, { color: c.red }]}>{issue}</Text>)}
-    </View>}
-  </View>
-}
-function Workload({ c, records, onStage }: { c: Colors; records: PipelineRecord[]; onStage: (stage: PipelineTabName) => void }) {
-  const a = analyzePipeline(records)
-  return <Panel c={c}>
-    <Heading c={c}>Production pipeline</Heading>
-    <Copy c={c} muted>{a.unpublished} unpublished videos · latest recorded stage</Copy>
-    {a.stages.map(stage => <Pressable key={stage.tab} accessibilityRole="button" accessibilityLabel={stage.stage + ', ' + stage.total + ' unpublished videos. View videos'} onPress={() => onStage(stage.tab)}
-      style={({ pressed }) => [styles.stageRow, { opacity: pressed ? 0.65 : 1 }]}>
-      <Text style={[styles.stageName, { color: c.text }]}>{stage.stage}</Text>
-      <View style={styles.flex}>
-        <View style={[styles.track, styles.stacked, { backgroundColor: c.track }]}>
-          {([['active', c.blue], ['waiting', c.amber], ['completed', c.accent], ['review', c.red]] as const).map(([state, color]) =>
-            <View key={state} style={{ backgroundColor: color, width: `${a.unpublished ? stage[state] / a.unpublished * 100 : 0}%` }} />)}
-        </View>
-      </View>
-      <Text style={[styles.count, { color: c.text }]}>{stage.total}</Text>
-      <Ionicons accessible={false} name="chevron-forward" size={13} color={c.muted} />
-    </Pressable>)}
-    <View style={styles.wrap}>
-      {([['Active', c.blue], ['Waiting', c.amber], ['Completed', c.accent], ['Review', c.red]] as const).map(([label, color]) => <View key={label} style={styles.legend}><View style={[styles.dot, { backgroundColor: color }]} /><Text style={[styles.caption, { color: c.muted }]}>{label}</Text></View>)}
-    </View>
-    <Copy c={c} muted>{a.highestStages.length ? 'Largest workload: ' + a.highestStages.join(', ') : 'No unpublished workload.'} Counts are not measured processing times.</Copy>
-  </Panel>
-}
-function AgentCard({ c, agent, group, preview, open }: { c: Colors; agent: AgentRecord; group: AgentGroup; preview: boolean; open: (url: string) => void }) {
-  const [expanded, setExpanded] = useState(false)
-  const status = agent.lastRun?.status ?? (group.runsAvailable ? 'No recent run' : 'Run data unavailable')
-  const tone = agent.notUsed ? { fg: c.amber, bg: c.amberBg } : status === 'Failed' ? { fg: c.red, bg: c.redBg } :
-    status === 'Success' ? { fg: c.accent, bg: c.accentBg } : { fg: c.muted, bg: c.inset }
-  return <View style={[styles.video, { backgroundColor: c.panel, borderColor: c.border }]}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)} style={styles.videoButton}>
-      <View style={styles.rowWrap}>
-        <Text style={[styles.format, { color: c.accent, backgroundColor: c.accentBg }]}>{group.format}</Text>
-        <Text style={[styles.videoTitle, styles.flex, { color: c.text }]}>{agent.name}</Text>
-        <Ionicons accessible={false} name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={c.muted} />
-      </View>
-      <View style={styles.rowWrap}>
-        <View style={[styles.pill, { backgroundColor: tone.bg }]}><Text style={[styles.pillText, { color: tone.fg }]}>{agent.notUsed ? 'Not used' : status}</Text></View>
-        {agent.notUsed && <Copy c={c} muted>{status}</Copy>}
-        {agent.lastRun && !preview && <Copy c={c} muted>{new Date(agent.lastRun.createdAt).toLocaleString()}</Copy>}
-      </View>
-    </Pressable>
-    {expanded && <View style={[styles.detail, { borderColor: c.border }]}>
-      <Copy c={c} muted>Language: {agent.language || 'Unavailable'}</Copy>
-      <Copy c={c} muted>Latest observed run: {status}</Copy>
-      {!preview && agentScriptUrl(agent.path) && <LinkButton c={c} title="Inspect in Windmill" onPress={() => { const url = agentScriptUrl(agent.path); if (url) open(url) }} />}
-      {preview && <Copy c={c} muted>Illustrative agent · no production access</Copy>}
-    </View>}
-  </View>
-}
-function Agents({ c, format }: { c: Colors; format: PipelineFormat | 'all' }) {
-  const live = useAgentDashboard()
-  const [query, setQuery] = useState('')
-  const [linkError, setLinkError] = useState(false)
-  const [onlyFailed, setOnlyFailed] = useState(false)
-  function open(url: string) {
-    if (live.preview) return
-    setLinkError(false)
-    void Linking.openURL(url).catch(() => setLinkError(true))
-  }
-  const groups = live.snapshot?.formats.filter(group => format === 'all' || group.format === format) ?? []
-  return <>
-    <Panel c={c}>
-      <Heading c={c}>Production agents</Heading>
-      <Copy c={c} muted>{live.preview ? 'Sample agents · Offline preview' : live.loading ? 'Reading Windmill…' : live.snapshot ? 'Read-only · ' + new Date(live.snapshot.syncedAt).toLocaleString() : 'No verified agent snapshot'}</Copy>
-      {!live.preview && <LinkButton c={c} title="Open operator dashboard" onPress={() => open(operatorDashboardUrl)} />}
-      {!live.preview && live.connected && !live.loading && <LinkButton c={c} title="Refresh agents" onPress={live.refresh} />}
-      {!live.preview && !live.connected && <Copy c={c} muted>Uses the existing saved iPhone connection.</Copy>}
-      {!!live.error && <Text style={[styles.copy, { color: c.red }]}>{live.error}</Text>}
-      {linkError && <Copy c={c} muted>Could not open Windmill.</Copy>}
-      {live.snapshot && <>
-        <TextInput accessibilityLabel="Search agents" value={query} onChangeText={setQuery} placeholder="Find agent" placeholderTextColor={c.muted} autoCorrect={false} autoCapitalize="none" style={[styles.input, { backgroundColor: c.inset, color: c.text, borderColor: c.border }]} />
-        <Segment c={c} label="Agent run filter" items={['All', 'Failed'] as const} value={onlyFailed ? 'Failed' : 'All'} onChange={value => setOnlyFailed(value === 'Failed')} />
-      </>}
-      <Copy c={c} muted>Recent observed runs only. No run, edit or deploy action is performed here.</Copy>
-    </Panel>
-    {groups.map(group => {
-      const visible = filterAgents(group.agents ?? [], query).filter(agent => !onlyFailed || agent.lastRun?.status === 'Failed')
-      return <View key={group.format} style={{ gap: 8 }}>
-        <Heading c={c}>{group.format === 'SF' ? 'Short-form' : 'Long-form'} · {group.agents === null ? 'Unavailable' : group.agents.length + (group.inventoryLimited ? '+' : '')}</Heading>
-        {group.agents === null && <Copy c={c} muted>Inventory unavailable.</Copy>}
-        {group.inventoryLimited && <Copy c={c} muted>Inventory limited to first 100 records.</Copy>}
-        {!group.runsAvailable && <Copy c={c} muted>Recent run access unavailable; failed-run count is unknown.</Copy>}
-        {group.agents !== null && !visible.length && <Copy c={c} muted>{onlyFailed && !group.runsAvailable ? 'Cannot verify failed runs.' : 'No matching agents in returned records.'}</Copy>}
-        {visible.map(agent => <AgentCard key={agent.path} c={c} agent={agent} group={group} preview={live.preview} open={open} />)}
-      </View>
-    })}
-  </>
-}
-export function AmpCoreXScreen() {
-  const { isDark } = useStudioTheme()
-  const { width, fontScale } = useWindowDimensions()
-  const c = isDark ? palette.dark : palette.light
-  const [planner, setPlanner] = useState(false)
-  const [section, setSection] = useState<Section>('Overview')
-  const [format, setFormat] = useState<FormatChoice>('All')
-  const [filter, setFilter] = useState<FilterChoice>('All')
-  const [stage, setStage] = useState<StageChoice>('all')
-  const [unpublished, setUnpublished] = useState(false)
-  const [query, setQuery] = useState('')
-  const live = usePipelineDashboard(!planner)
-  const result = useMemo(() => live.snapshot ? consolidatePipelines(live.snapshot.tabs) : null, [live.snapshot])
-  const records = result?.records ?? []
-  const formatRecords = filterPipeline(records, formatMap[format], 'all', '')
-  const summary = summarizePipeline(formatRecords)
-  const visible = filterPipeline(records, formatMap[format], filterMap[filter], query, stage, unpublished)
-  function browse(nextFilter: FilterChoice = 'All', nextStage: StageChoice = 'all', onlyUnpublished = false) {
-    setFilter(nextFilter); setStage(nextStage); setUnpublished(onlyUnpublished); setQuery(''); setSection('Videos')
-  }
-  if (planner) return <LocalPlanner onBack={() => setPlanner(false)} />
-  const status = !live.available ? 'Private iPhone only' : live.connectionStatus === 'loading' ? 'Restoring connection' :
-    !live.connected ? 'Saved connection unavailable' : live.refreshing ? 'Synchronizing' :
-    live.error ? (live.snapshot ? 'Refresh failed · cached data' : 'Connection failed') :
-    live.stale ? 'Cached data · stale' : live.snapshot ? 'Connected' : 'Awaiting synchronization'
-  const metrics: { title: string; count: number; filter: FilterChoice; color: string }[] = [
-    { title: 'In production', count: summary.inProduction, filter: 'Active', color: c.blue },
-    { title: 'Waiting', count: summary.waiting, filter: 'Waiting', color: c.amber },
-    { title: 'Completed', count: summary.readyForReview - summary.needsReview, filter: 'Completed', color: c.accent },
-    { title: 'Published', count: summary.published, filter: 'Published', color: c.accent },
-    { title: 'Needs review', count: summary.needsReview, filter: 'Needs review', color: c.red },
-  ]
-  return <ScrollView style={{ backgroundColor: c.bg }} contentContainerStyle={styles.screen} contentInsetAdjustmentBehavior="automatic"
-    refreshControl={<RefreshControl refreshing={live.refreshing} onRefresh={live.refresh} tintColor={c.accent} />}>
-    <View style={styles.hero}>
-      <View style={styles.row}>
-        <View style={styles.flex}>
-          <Text style={styles.eyebrow}>AMPCOREX / STUDIO</Text>
-          <Text accessibilityRole="header" style={styles.heroTitle}>Control Center</Text>
-        </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Refresh production" accessibilityState={{ disabled: !live.connected || live.refreshing }}
-          disabled={!live.connected || live.refreshing} onPress={live.refresh}
-          style={({ pressed }) => [styles.refresh, { opacity: !live.connected || live.refreshing ? 0.45 : pressed ? 0.7 : 1 }]}>
-          <Ionicons accessible={false} name="refresh" size={21} color={brand.teal} />
-        </Pressable>
-      </View>
-      <View style={styles.rowWrap}><View style={[styles.dot, { backgroundColor: live.snapshot && !live.stale && !live.error ? brand.teal : brand.orange }]} /><Text style={styles.heroStatus}>{status}</Text></View>
-      <Text style={styles.heroStatus}>Last successful sync: {live.snapshot ? new Date(live.snapshot.syncedAt).toLocaleString() : 'Not synchronized'}</Text>
-    </View>
-    {!!live.error && <Text style={[styles.copy, { color: c.red }]}>{live.error}</Text>}
-    {!live.connected && live.available && <Copy c={c} muted>Check the saved connection in Settings.</Copy>}
-    {live.stale && <Text style={[styles.copy, { color: c.amber }]}>Showing the last successful snapshot, not current production status.</Text>}
-    <View style={[styles.nav, { borderColor: c.border }]}>
-      {sections.map(item => <Pressable key={item} accessibilityRole="tab" accessibilityState={{ selected: section === item }} onPress={() => setSection(item)}
-        style={[styles.navTab, { borderBottomColor: section === item ? c.accent : 'transparent', backgroundColor: section === item ? c.accentBg : c.panel }]}>
-        <Text style={[styles.navText, { color: section === item ? c.accent : c.muted }]}>{item}</Text>
-      </Pressable>)}
-    </View>
-    <Segment c={c} label="Production format" items={formats} value={format} onChange={setFormat} />
-    {section !== 'Agents' && !result && <Panel c={c}><Heading c={c}>Awaiting production data</Heading><Copy c={c} muted>No verified production snapshot is available yet.</Copy></Panel>}
-    {section === 'Overview' && <>
-      <View style={styles.metrics}>
-        {metrics.map(metric => <Pressable key={metric.title} accessibilityRole="button" accessibilityLabel={metric.title + ': ' + (result ? metric.count : 'Unavailable')} onPress={() => browse(metric.filter)}
-          style={({ pressed }) => [styles.metric, { flexBasis: width / fontScale < 330 ? '100%' : '45%', backgroundColor: c.panel, borderColor: c.border, opacity: pressed ? 0.75 : 1 }]}>
-          <View style={[styles.metricMark, { backgroundColor: metric.color }]} />
-          <Text style={[styles.metricValue, { color: c.text }]}>{result ? metric.count : '—'}</Text>
-          <Text style={[styles.caption, { color: c.muted }]}>{metric.title}</Text>
-        </Pressable>)}
-      </View>
-      {result && <>
-        <Workload c={c} records={formatRecords} onStage={tab => browse('All', tab, true)} />
-        <Panel c={c}>
-          <Heading c={c}>Agents</Heading>
-          <Copy c={c} muted>Inspect production scripts and recent observed runs.</Copy>
-          <LinkButton c={c} title="View agents" onPress={() => setSection('Agents')} />
-        </Panel>
-        <View style={styles.rowWrap}><View style={styles.flex}><Heading c={c}>Production videos</Heading><Copy c={c} muted>{formatRecords.length} videos · priority order</Copy></View><LinkButton c={c} title="View all" onPress={() => browse()} /></View>
-        {formatRecords.slice(0, 4).map(record => <VideoCard key={record.key} c={c} record={record} />)}
-        {!formatRecords.length && <Copy c={c} muted>No videos in this format.</Copy>}
-      </>}
-    </>}
-    {section === 'Videos' && <>
-      <Panel c={c}>
-        <Heading c={c}>Production videos</Heading>
-        <TextInput accessibilityLabel="Search video ID, title or topic" value={query} onChangeText={setQuery} placeholder="Search video ID or title" placeholderTextColor={c.muted} autoCorrect={false} autoCapitalize="none" style={[styles.input, { backgroundColor: c.inset, color: c.text, borderColor: c.border }]} />
-        <Segment c={c} label="Production status" items={filters} value={filter} onChange={next => { setFilter(next); setUnpublished(false) }} />
-        {stage !== 'all' && <LinkButton c={c} title={'Clear stage: ' + pipelineStages[pipelineTabs.indexOf(stage)]} onPress={() => { setStage('all'); setUnpublished(false) }} />}
-        {unpublished && <Copy c={c} muted>Unpublished videos only</Copy>}
-        <Copy c={c} muted>{result ? visible.length + ' of ' + formatRecords.length + ' videos' : 'Unavailable'}</Copy>
-      </Panel>
-      {visible.map(record => <VideoCard key={record.key} c={c} record={record} />)}
-      {result && !visible.length && <Copy c={c} muted>No matching production videos.</Copy>}
-    </>}
-    {section === 'Agents' && <Agents c={c} format={formatMap[format]} />}
-    {section !== 'Agents' && !!result?.warnings.length && <Panel c={c}><Heading c={c}>Source warnings</Heading>{result.warnings.map((warning, index) => <Text key={index} style={[styles.caption, { color: c.red }]}>{warning}</Text>)}</Panel>}
-    <LinkButton c={c} title="Open local planning records" onPress={() => setPlanner(true)} />
-  </ScrollView>
-}
-const styles = StyleSheet.create({
-  screen: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 32, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  hero: { backgroundColor: brand.navy, padding: 16, borderRadius: 12, gap: 8 },
-  eyebrow: { color: brand.teal, fontSize: 11, fontWeight: '700', letterSpacing: 1.2 },
-  heroTitle: { color: brand.white, fontSize: 26, fontWeight: '700', marginTop: 3 },
-  heroStatus: { color: '#B5C6DA', fontSize: 12, flexShrink: 1 },
-  refresh: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#34526E', borderRadius: 9, backgroundColor: '#142440' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  rowWrap: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  wrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-  flex: { flex: 1, minWidth: 0 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  panel: { padding: 14, gap: 10, borderWidth: 1, borderRadius: 10 },
-  heading: { fontSize: 17, fontWeight: '700' },
-  copy: { fontSize: 14, lineHeight: 20 },
-  caption: { fontSize: 12, lineHeight: 17, flexShrink: 1 },
-  bold: { fontWeight: '700' },
-  nav: { flexDirection: 'row', borderBottomWidth: 1, gap: 4 },
-  navTab: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 3, borderBottomWidth: 2, borderTopLeftRadius: 7, borderTopRightRadius: 7 },
-  navText: { fontSize: 14, fontWeight: '700', textAlign: 'center' },
-  chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 7, borderWidth: 1 },
-  chipText: { fontSize: 13, fontWeight: '600' },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  metric: { flexGrow: 1, minHeight: 76, padding: 10, gap: 4, borderWidth: 1, borderRadius: 9 },
-  metricMark: { width: 22, height: 3, borderRadius: 2 },
-  metricValue: { fontSize: 25, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  stageRow: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 44 },
-  stageName: { fontSize: 12, flexBasis: '30%', flexShrink: 1 },
-  count: { minWidth: 20, textAlign: 'right', fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  track: { height: 8, borderRadius: 5, overflow: 'hidden' },
-  fill: { height: '100%', borderRadius: 5 },
-  stacked: { flexDirection: 'row' },
-  legend: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  costTotal: { fontSize: 25, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  chartItem: { gap: 5, paddingVertical: 3 },
-  video: { borderWidth: 1, borderRadius: 10, overflow: 'hidden' },
-  videoButton: { padding: 12, gap: 7 },
-  videoTitle: { fontSize: 16, fontWeight: '700', lineHeight: 22 },
-  format: { fontSize: 11, fontWeight: '700', paddingVertical: 3, paddingHorizontal: 6, borderRadius: 4 },
-  pill: { paddingHorizontal: 6, paddingVertical: 3, borderRadius: 4, flexShrink: 1 },
-  pillText: { fontSize: 11, fontWeight: '700' },
-  progress: { flexDirection: 'row', gap: 3 },
-  progressSegment: { flex: 1, height: 5, borderRadius: 3 },
-  detail: { borderTopWidth: 1, padding: 10, gap: 8 },
-  link: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  linkText: { fontSize: 14, fontWeight: '700', flexShrink: 1 },
-  input: { minHeight: 44, borderWidth: 1, borderRadius: 7, paddingHorizontal: 10, paddingVertical: 8, fontSize: 15 },
+const s=StyleSheet.create({
+ screen:{paddingHorizontal:12,paddingTop:10,paddingBottom:30,gap:10,width:'100%',maxWidth:760,alignSelf:'center'},
+ header:{flexDirection:'row',alignItems:'center',gap:10,padding:12,backgroundColor:C.panel,borderWidth:1,borderColor:C.border,borderRadius:10},
+ logo:{width:146,height:43,marginBottom:4},title:{color:C.text,fontSize:19,fontWeight:'700'},heading:{color:C.text,fontSize:17,fontWeight:'700'},
+ flex:{flex:1,minWidth:0},copy:{color:C.text,fontSize:13,lineHeight:19,flexShrink:1},muted:{color:C.muted,fontSize:12,lineHeight:17,flexShrink:1},accent:{color:C.teal,fontWeight:'700'},warning:{color:C.warn,fontSize:13,lineHeight:18},
+ line:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,flexWrap:'wrap'},wrap:{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'},
+ nav:{flexDirection:'row',flexWrap:'wrap',gap:5},navTab:{minHeight:44,borderColor:C.border,borderWidth:1,borderRadius:7,justifyContent:'center',alignItems:'center',padding:5,backgroundColor:C.panel},
+ selected:{borderColor:C.teal,backgroundColor:'#193B46'},option:{minHeight:44,borderColor:C.border,borderWidth:1,borderRadius:7,justifyContent:'center',paddingHorizontal:9,paddingVertical:5,backgroundColor:C.panel},optionText:{color:C.muted,fontSize:12,fontWeight:'600',textAlign:'center'},
+ panel:{borderWidth:1,borderColor:C.border,backgroundColor:C.panel,borderRadius:9,padding:11,gap:9},
+ grid:{flexDirection:'row',flexWrap:'wrap',gap:7},metric:{flexGrow:1,flexBasis:'45%',backgroundColor:C.panel,borderColor:C.border,borderWidth:1,borderRadius:8,padding:10,gap:4},metricValue:{color:C.teal,fontSize:20,fontWeight:'700',fontVariant:['tabular-nums']},
+ action:{minHeight:44,minWidth:44,borderWidth:1,borderColor:C.border,borderRadius:7,justifyContent:'center',paddingHorizontal:10,paddingVertical:6,alignItems:'center',backgroundColor:C.inset},actionText:{color:C.teal,fontSize:13,fontWeight:'600'},
+ input:{minHeight:44,borderWidth:1,borderColor:C.border,borderRadius:7,backgroundColor:C.inset,color:C.text,paddingHorizontal:10,paddingVertical:8,fontSize:14},
+ item:{borderWidth:1,borderColor:C.border,borderRadius:8,backgroundColor:C.panel,overflow:'hidden'},itemButton:{minHeight:58,padding:10,flexDirection:'row',alignItems:'center',gap:7,backgroundColor:C.panel,borderRadius:8},itemTitle:{color:C.text,fontWeight:'700',fontSize:14,lineHeight:20},pill:{borderWidth:1,borderRadius:5,paddingVertical:3,paddingHorizontal:6,fontSize:11,fontWeight:'600',flexShrink:1},detail:{borderTopWidth:1,borderColor:C.border,padding:10,gap:8},
 })

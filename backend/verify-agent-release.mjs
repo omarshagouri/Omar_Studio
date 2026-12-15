@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { audience, agentsAudience, secretaryReadinessAudience } from './dashboard-identity.mjs'
+import { audience, agentsAudience, secretaryReadinessAudience, operatorReadinessAudience } from './dashboard-identity.mjs'
 import { decodeAgentSnapshot } from '../src/features/ampcorex/agents.ts'
 import { decodePipelineSnapshot } from '../src/features/ampcorex/pipeline.ts'
 
@@ -19,7 +19,7 @@ const origin = 'https://ampcorex-omar-api.pages.dev'
 const health = await get(origin + '/health')
 const h = await health.json()
 if (!health.ok || !h.ok || h.meetingFallback !== 'cloudflare' || !h.meetingEmail) throw Error('Existing backend health regression')
-for (const path of ['/v1/meeting-email-recipient', '/v1/ampcorex/pipelines', '/v1/ampcorex/agents', '/v1/secretary/readiness', '/v1/secretary/bridge']) {
+for (const path of ['/v1/meeting-email-recipient', '/v1/ampcorex/pipelines', '/v1/ampcorex/agents', '/v1/secretary/readiness', '/v1/secretary/bridge', '/v1/ampcorex/operator', '/v1/ampcorex/operator/readiness']) {
   const response = await get(origin + path)
   if (response.status !== 401) throw Error('Private route exposed: ' + path)
 }
@@ -55,3 +55,9 @@ if (denied.status !== 401) throw Error('Secretary content exposed to workflow id
 const deniedWrite = await fetch(origin + '/v1/secretary/bridge', {method:'POST',headers:{Authorization:'Bearer '+await identity(secretaryReadinessAudience),'Content-Type':'application/json'},body:'{}',redirect:'error',signal:AbortSignal.timeout(10000)})
 if (deniedWrite.status !== 401) throw Error('Secretary writes exposed to workflow identity')
 console.log('Secretary owner-private mailbox and existing Dot result verified; no personal content logged or production rows changed.')
+
+const operatorStatus=await privateRead(operatorReadinessAudience)
+if(operatorStatus.schema!==1||operatorStatus.pipelines!==2||operatorStatus.agents<16||!operatorStatus.runsAvailable||!operatorStatus.schedulesAvailable||operatorStatus.errors!==0||!operatorStatus.workerResponding)throw Error('Operator readiness failed: '+JSON.stringify(operatorStatus))
+const operatorDenied=await get(origin+'/v1/ampcorex/operator',await identity(operatorReadinessAudience))
+if(operatorDenied.status!==401)throw Error('Operator content exposed to workflow identity')
+console.log('Operator snapshot and health verified:',operatorStatus.pipelines,'pipelines;',operatorStatus.agents,'agents; runs, schedules and worker available. No production agent executed.')

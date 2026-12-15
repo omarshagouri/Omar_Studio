@@ -7,6 +7,8 @@ export const audience = 'https://ampcorex-omar-api.pages.dev/v1/ampcorex/pipelin
 export const agentsAudience = 'https://ampcorex-omar-api.pages.dev/v1/ampcorex/agents'
 export const secretaryReadinessAudience = 'https://ampcorex-omar-api.pages.dev/v1/secretary/readiness'
 
+export const operatorReadinessAudience = 'https://ampcorex-omar-api.pages.dev/v1/ampcorex/operator/readiness'
+
 // Only the original production check workflow and the owner-tagged agent backend gate may use this identity, for their designated read routes.
 export async function verifyDashboardIdentity(token, provider = fetch, trace = {}, targetAudience = audience) {
   if (!token || token.length > 16384) return false
@@ -21,8 +23,8 @@ export async function verifyDashboardIdentity(token, provider = fetch, trace = {
     const now = Date.now() / 1000
     const originalWorkflow = targetAudience === audience && c.ref === ref &&
       c.workflow_ref === repository + '/.github/workflows/ampcorex-pages-check.yml@' + ref
-    const releaseRef = 'refs/tags/backend-agents-v0.3.15'
-    const releaseWorkflow = [audience, agentsAudience, secretaryReadinessAudience].includes(targetAudience) && c.ref === releaseRef &&
+    const releaseRef = 'refs/tags/backend-agents-v0.3.16'
+    const releaseWorkflow = [audience, agentsAudience, secretaryReadinessAudience, operatorReadinessAudience].includes(targetAudience) && c.ref === releaseRef &&
       c.workflow_ref === repository + '/.github/workflows/ampcorex-agents-release.yml@' + releaseRef
     if (alg !== 'RS256' || typeof kid !== 'string' || !kid ||
         c.iss !== issuer || c.aud !== targetAudience || c.repository !== repository ||
