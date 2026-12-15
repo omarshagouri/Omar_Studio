@@ -5,7 +5,7 @@ export type Run = {id:string;path:string;status:string;created:string|null;start
 export type Schedule = {path:string;script:string;enabled:boolean;cron:string;timezone:string}
 export type Video = {format:Format;id:string;title:string;stage:string;status:string;date:string;cost:number|null;folder:string;file:string;visual:string;next:string;history:{stage:string;status:string;row:number;cost:number|null}[]}
 export type Pipeline = {format:Format;id:string;warnings:string[];videos:Video[]}
-export type Snapshot = {schema:1;asOf:string;agents:Agent[];runs:Run[];schedules:Schedule[];pipelines:(Pipeline|null)[];errors:string[]}
+export type Snapshot = {schema:1;asOf:string;agents:Agent[];runs:Run[];schedules:Schedule[];pipelines:(Pipeline|null)[];errors:string[];links:{title:string;id:string}[]}
 type Metric = {used:number|null;total:number|null;available:number|null;percent:number}
 export type Health = {asOf:string;cpu:number|null;ram:Metric|null;disk:Metric|null;uptime:number|null;scope:string;responding:boolean;services:{name:string;ok:boolean}[];warnings:{level:string;message:string}[];backupVerified:boolean}
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)
@@ -19,6 +19,7 @@ export function decodeOperator(v:unknown):Snapshot{
  if(!v.runs.every(r=>strings(r,['id','path','status','schedule'])&&record(r)&&finite(r.duration)&&['created','started','scheduled'].every(k=>r[k]===null||validDate(r[k]))))throw Error('Invalid run details')
  if(!v.schedules.every(s=>strings(s,['path','script','cron','timezone'])&&record(s)&&typeof s.enabled==='boolean'))throw Error('Invalid schedules')
  if(!v.pipelines.every((p,i)=>p===null||record(p)&&p.format===(i===0?'SF':'LF')&&typeof p.id==='string'&&list(p.warnings,200)&&p.warnings.every(w=>typeof w==='string')&&list(p.videos,10000)&&p.videos.every(x=>strings(x,['id','title','stage','status','date','folder','file','visual','next'])&&record(x)&&x.format===p.format&&finite(x.cost)&&list(x.history,100)&&x.history.every(h=>strings(h,['stage','status'])&&record(h)&&typeof h.row==='number'&&finite(h.cost)))))throw Error('Invalid video records')
+ if(!list(v.links,10)||!v.links.every(x=>strings(x,['title','id'])))throw Error('Invalid configuration links')
  return v as unknown as Snapshot
 }
 export function decodeHealth(v:unknown):Health{

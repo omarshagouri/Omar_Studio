@@ -76,7 +76,7 @@ test('tagged release identity only authorizes its exact read-only audience', asy
   }
   const provider = (url, options) => url === 'https://token.actions.githubusercontent.com/.well-known/jwks' ? Response.json({ keys: [key] }) : mock()(url, options)
   assert.equal((await call(provider, 'GET', token())).status, 200)
-  for (const changes of [{ aud: audience }, { ref: 'refs/tags/backend-agents-v0.3.16' }, { workflow_ref: 'other' }, { event_name: 'workflow_dispatch' }, { repository_id: '0' }]) {
+  for (const changes of [{ aud: audience }, { ref: 'refs/tags/backend-agents-v0.3.15' }, { workflow_ref: 'other' }, { event_name: 'workflow_dispatch' }, { repository_id: '0' }]) {
     assert.equal((await call(provider, 'GET', token(changes))).status, 401)
   }
   assert.equal((await call(provider, 'POST', token())).status, 401)

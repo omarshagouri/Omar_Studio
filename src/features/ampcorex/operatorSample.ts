@@ -11,5 +11,5 @@ export const sample:Snapshot={schema:1,asOf:time,agents:[
 ],schedules:[{path:'example-schedule',script:sf,enabled:true,cron:'0 0 8 * * *',timezone:'Europe/Oslo'}],pipelines:[
  {format:'SF',id:'',warnings:[],videos:[video('SF','EX-SF-001','How winter changes EV range','Scored','Wait',null),video('SF','EX-SF-002','Example battery guide','Covered','Published',0.12)]},
  {format:'LF',id:'',warnings:[],videos:[video('LF','EX-LF-001','A guide to home charging','Scripted','Scripted',0.5)]},
-],errors:[]}
+],errors:[],links:[]}
 export const sampleHealth:Health={asOf:time,cpu:24,ram:{used:5,total:10,available:5,percent:50},disk:{used:40,total:100,available:60,percent:40},uptime:86400,scope:'Sample worker metrics',responding:true,services:[{name:'Example service',ok:true}],warnings:[{level:'warning',message:'Example backup not verified'}],backupVerified:false}

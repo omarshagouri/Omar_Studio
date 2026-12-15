@@ -1,6 +1,6 @@
 import { operatorReadinessAudience, verifyDashboardIdentity } from './dashboard-identity.mjs'
 
-const endpoint = 'https://studio.ampcorex.com/api/w/ampcorex/jobs/run_wait_result/f/ampcorex/operator_mobile_read'
+const endpoint = 'https://studio.ampcorex.com/api/w/ampcorex/jobs/run_wait_result/p/f/ampcorex/operator_mobile_read'
 const paths = new Set([
   ...['1_Research_Agent','2_Script_Agent','3_Record_Agent','4_Metadata_Agent','5_Thumbnail_Agent','6_Visual_Agent','7_Render_Agent','8_Assembly_Agent'].map(x=>'f/ampcorex/Short_Form/'+x),
   ...['research','script','voice','metadata','thumbnail','visual','render','assembly'].map(x=>'f/ampcorex/Long_form/'+x),
@@ -45,7 +45,7 @@ function snapshot(x) {
   })
   // Never forward upstream exception details or arbitrary job args/results/source.
   const errors=Object.keys(x.errors??{}).filter(k=>['agents','schedules','runs','queue','flows','google','pipeline:SF','pipeline:LF'].includes(k)||k.startsWith('agent:')&&paths.has(k.slice(6)))
-  return {schema:1,asOf:date(x.asOf),agents,runs,schedules,pipelines,errors}
+  return {schema:1,asOf:date(x.asOf),agents,runs,schedules,pipelines,errors,links:[{title:'Migration amendment',id:'17LJL5uEaDtpmxCNkbgXJ-uQDkFFQcw_5XjS17APJGpE'},{title:'Progress / recovery evidence',id:'1wdpUhGVDwI7UKfkl3RG5g-m4x9YwYBNTeoTgVdbBbJc'}]}
 }
 function health(x) {
   const h=x?.health
