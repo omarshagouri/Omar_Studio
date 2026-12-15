@@ -17,7 +17,7 @@ test('operator rejects anonymous, write methods and arbitrary selectors before u
 })
 test('operator fixed read-only adapter, projected metadata and unknown cost',async()=>{
  const r=await handleRequest(req(),env,async(u,o)=>{
- assert.equal(u,'https://studio.ampcorex.com/api/w/ampcorex/jobs/run_wait_result/p/f/ampcorex/operator_mobile_read')
+ assert.equal(u,'https://studio.ampcorex.com/api/w/ampcorex/jobs/run_wait_result/p/u/omarshagouri/ampcorex_operator_mobile_read')
  assert.equal(o.method,'POST');assert.equal(o.redirect,'manual');assert.equal(o.headers.Authorization,'Bearer provider-token')
  assert.deepEqual(JSON.parse(o.body),{section:'snapshot'});return Response.json(data)
  })
