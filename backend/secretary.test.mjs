@@ -18,7 +18,7 @@ function mock({shared=false,otherOwner=false,wrongFile=false,requests=[poc],resu
   let writes=0
   const provider=async(input,options={})=>{
     const u=new URL(input)
-    assert.equal(options.redirect,'error')
+    assert.equal(options.redirect,'manual')
     if(u.hostname==='studio.ampcorex.com'){
       assert.equal(options.headers.Authorization,'Bearer mock-token')
       assert.match(u.pathname,/studio_google_(client_id|client_secret|refresh_token)$/)
@@ -95,4 +95,17 @@ test('Secretary rejects mismatched result nonce, conflicting duplicate and orpha
   assert.throws(()=>decodeMailbox(sheet([poc],[[...pocResult.slice(0,1),'wrong',...pocResult.slice(2)]])))
   assert.throws(()=>decodeMailbox(sheet([poc,[...poc.slice(0,3),'changed',...poc.slice(4)]],[pocResult])))
   assert.throws(()=>decodeMailbox(sheet([], [pocResult])))
+})
+
+test('Secretary refuses upstream redirects without following or returning private contents',async()=>{
+  let calls=0
+  const provider=async(_url,options)=>{
+    calls++
+    assert.equal(options.redirect,'manual')
+    return new Response(null,{status:302,headers:{location:'https://example.invalid/redirect'}})
+  }
+  const res=await run(req('/v1/secretary/readiness'),provider)
+  assert.equal(res.status,502)
+  assert.deepEqual(await res.json(),{error:'Secretary readiness failed',stage:'google_credentials'})
+  assert.equal(calls,3)
 })

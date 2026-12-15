@@ -62,7 +62,7 @@ test('tagged release identity only authorizes its exact read-only audience', asy
   const { agentsAudience, audience } = await import('./dashboard-identity.mjs')
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const key = { ...publicKey.export({ format: 'jwk' }), kid: 'test-release', use: 'sig' }
-  const ref = 'refs/tags/backend-agents-v0.3.14'
+  const ref = 'refs/tags/backend-agents-v0.3.15'
   const repo = 'omarshagouri/Omar_Studio'
   const now = Math.floor(Date.now() / 1000)
   const claims = { iss: 'https://token.actions.githubusercontent.com', aud: agentsAudience, repository: repo,
@@ -76,7 +76,7 @@ test('tagged release identity only authorizes its exact read-only audience', asy
   }
   const provider = (url, options) => url === 'https://token.actions.githubusercontent.com/.well-known/jwks' ? Response.json({ keys: [key] }) : mock()(url, options)
   assert.equal((await call(provider, 'GET', token())).status, 200)
-  for (const changes of [{ aud: audience }, { ref: 'refs/tags/backend-agents-v0.3.15' }, { workflow_ref: 'other' }, { event_name: 'workflow_dispatch' }, { repository_id: '0' }]) {
+  for (const changes of [{ aud: audience }, { ref: 'refs/tags/backend-agents-v0.3.16' }, { workflow_ref: 'other' }, { event_name: 'workflow_dispatch' }, { repository_id: '0' }]) {
     assert.equal((await call(provider, 'GET', token(changes))).status, 401)
   }
   assert.equal((await call(provider, 'POST', token())).status, 401)

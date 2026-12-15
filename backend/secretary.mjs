@@ -78,7 +78,9 @@ async function connect(env,provider,signal,setStage,expectedPin){
   setStage('google_credentials')
   requireCondition(typeof env.WM_TOKEN==='string'&&env.WM_TOKEN.length>0)
   async function read(url,options={}){
-    const r=await provider(url,{...options,redirect:'error',signal})
+    // Older Workers compatibility dates reject redirect: 'error' before issuing a request.
+    // Match the working pipeline transport: manual redirects, then reject non-2xx.
+    const r=await provider(url,{...options,redirect:'manual',signal})
     if(!r.ok)throw Object.assign(issue(502,'Secretary mailbox could not be reached. Retry or check the private connection.'),{upstream:r.status})
     return r.json()
   }
